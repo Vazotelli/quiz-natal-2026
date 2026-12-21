@@ -164,7 +164,9 @@
         show(h("div", { class: "res" }, d.end ? "🏆" : d.alarm ? "🚨" : "📺"), h("div", { class: "big" }, "Olha para a TV!"), d.end ? h("div", { class: "txt" }, "Feliz Natal! 🎄") : null);
         break;
       case "question": if (openQ !== d.qid) { buzz(80); picked = []; } openQ = d.qid; question(d); break;
-      case "got": show(h("div", { class: "big" }, d.copy ? "🐒 Copiaste " + d.copy : "🤞 Resposta enviada"), h("div", { class: "small" }, "À espera dos outros…")); break;
+      case "nolie": if (openQ === d.qid) { const e = document.getElementById("liemsg"); if (e) e.textContent = d.why; buzz([60, 60, 60]); } break;
+      case "got": if (d.lie) { show(h("div", { class: "big" }, "🤥 Mentira guardada"), h("div", { class: "word" }, d.lie), h("div", { class: "small" }, "Agora faz cara de inocente…")); break; }
+        show(h("div", { class: "big" }, d.copy ? "🐒 Copiaste " + d.copy : "🤞 Resposta enviada"), h("div", { class: "small" }, "À espera dos outros…")); break;
     }
   }
 
@@ -205,8 +207,25 @@
   function question(d) {
     const head = [d.dbl ? h("div", { class: "small", style: "color:var(--gold);font-weight:700" }, "🎲 Dobro ou lixo-me ativado!") : null, d.mult > 1 ? h("div", { class: "small", style: "color:var(--gold);font-weight:700" }, `Pontos ×${d.mult}`) : null, h("div", { class: "mq" }, d.q)];
     if (d.kind === "order") return orderQ(d, head);
+    if (d.kind === "bluff") return bluffQ(d, head);
     show(...head, h("div", { class: "mopts" }, d.options.map((o, i) => h("button", { class: `mopt c${i % 6}`, disabled: (d.hide || []).includes(i) ? "" : null, onclick: () => { send({ t: "answer", qid: d.qid, value: i }); buzz(30); } }, h("span", { class: "let" }, LET[i]), h("span", null, o)))));
     app.querySelector(".m").append(timerBar(d.leftMs), helps(d));
+  }
+
+  let draft = { qid: null, text: "" }; // o que já estava escrito sobrevive a uma quebra de ligação
+  function bluffQ(d, head) {
+    if (d.phase === "write") {
+      if (draft.qid !== d.qid) draft = { qid: d.qid, text: "" };
+      const inp = h("textarea", { maxlength: "60", rows: "2", placeholder: "A tua mentira…" });
+      inp.value = draft.text;
+      inp.addEventListener("input", () => { draft.text = inp.value; });
+      const go = () => { const t = inp.value.trim(); if (t) send({ t: "bluff", qid: d.qid, text: t }); };
+      show(...head, h("div", { class: "txt" }, "🤥 Inventa uma resposta falsa que pareça verdadeira:"), inp, h("div", { class: "small", id: "liemsg" }, "Se souberes a verdade, não a escrevas!"), h("button", { class: "btn", onclick: go }, "Enganar a família"));
+      app.querySelector(".m").append(timerBar(d.leftMs));
+      return;
+    }
+    show(...head, h("div", { class: "small" }, "Qual é a VERDADEIRA?"), h("div", { class: "mopts" }, d.options.map((o, i) => h("button", { class: `mopt c${i % 6}${i === d.own ? " own" : ""}`, disabled: i === d.own ? "" : null, onclick: () => { send({ t: "answer", qid: d.qid, value: i }); buzz(30); } }, h("span", { class: "let" }, LET[i]), h("span", null, o, i === d.own ? h("small", null, " (a tua mentira)") : null)))));
+    app.querySelector(".m").append(timerBar(d.leftMs));
   }
 
   function orderQ(d, head) {

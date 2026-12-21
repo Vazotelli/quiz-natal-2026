@@ -124,6 +124,8 @@
           if (t === "zoom" && !q.image) errs.push(`${at}: falta 'image'.`);
         } else if (t === "order") {
           if (!Array.isArray(q.items) || q.items.length < 2) errs.push(`${at}: precisa de 'items'.`);
+        } else if (t === "bluff") {
+          if (typeof q.answer !== "string" || !q.answer.trim()) errs.push(`${at}: 'answer' tem de ser o texto verdadeiro.`);
         } else if (t !== "vote") errs.push(`${at}: tipo '${t}' desconhecido.`);
       });
     });
@@ -191,8 +193,11 @@
       const p = S.players.find(p => conns[p.pid] === c);
       const cur = S.cur;
       if (!p || !cur || cur.closed || d.qid !== cur.qid || cur.answers[p.pid]) return;
-      if (!validAnswer(cur, d.value)) return;
+      if (!validAnswer(cur, d.value) || (cur.by && cur.by[d.value] === p.pid)) return;
       registerAnswer(p, { v: d.value, ms: Date.now() - cur.startedAt });
+    } else if (d.t === "bluff") {
+      const p = S.players.find(p => conns[p.pid] === c);
+      if (p) takeLie(p, d);
     } else if (d.t === "help") {
       const p = S.players.find(p => conns[p.pid] === c);
       if (p) useHelp(p, d);
@@ -201,6 +206,7 @@
 
   function validAnswer(cur, v) {
     const n = cur.options.length;
+    if (cur.phase === "write") return false;
     if (cur.type === "order") return Array.isArray(v) && v.length === n && new Set(v).size === n && v.every(i => Number.isInteger(i) && i >= 0 && i < n);
     return Number.isInteger(v) && v >= 0 && v < n;
   }
@@ -218,7 +224,7 @@
   function useHelp(p, d) {
     const cur = S.cur;
     p.used = p.used || {};
-    if (!cur || cur.closed || d.qid !== cur.qid || cur.answers[p.pid] || p.used[d.kind]) return;
+    if (!cur || cur.closed || d.qid !== cur.qid || cur.answers[p.pid] || p.used[d.kind] || cur.type === "bluff") return;
     const isMc = cur.type === "mc" || cur.type === "zoom";
     if (d.kind === "fifty" && isMc) {
       const ans = Q().answer, wrong = shuffle(cur.options.map((_, i) => i).filter(i => i !== ans));
@@ -252,7 +258,7 @@
     const st = S.steps[S.step];
     if (S.step < 0) send(p.pid, { t: "lobby" });
     else if (st.kind === "q" && S.cur && !S.cur.closed) {
-      if (S.cur.answers[p.pid]) send(p.pid, { t: "got" });
+      if (S.cur.answers[p.pid] || (S.cur.phase === "write" && S.cur.lies[p.pid])) send(p.pid, { t: "got" });
       else send(p.pid, questionMsg(p));
     } else if (st.kind === "mime" && S.mime) send(p.pid, mimeMsg(p));
     else send(p.pid, { t: "wait" });
@@ -261,7 +267,8 @@
   // ---------- perguntas ----------
   const Q = () => { const st = S.steps[S.step]; return S.quiz.rounds[st.ri].questions[st.qi]; };
   const R = () => S.quiz.rounds[S.steps[S.step].ri];
-  const qTime = q => q.time || S.quiz.time || 30;
+  const WRITE_TIME = 60; // segundos para inventar uma mentira
+  const qTime = q => (q.type === "bluff" && S.cur && S.cur.phase === "write") ? (q.writeTime || WRITE_TIME) : q.time || S.quiz.time || 30;
   const bonusTime = q => q.bonusTime || S.quiz.bonusTime || 15;
 
   function startQuestion() {
@@ -269,19 +276,56 @@
     let options, perm = null;
     if (type === "order") { perm = shuffle(q.items.map((_, i) => i)); options = perm.map(i => q.items[i].text); }
     else if (type === "vote") options = q.options || S.players.map(p => p.name);
-    else options = q.options;
+    else options = q.options || [];
     S.cur = { qid: rid(5), type, options, perm, answers: {}, startedAt: Date.now(), closed: false, results: null, fifty: {}, dbl: {} };
+    if (type === "bluff") { S.cur.phase = "write"; S.cur.lies = {}; }
     save();
     broadcast(p => questionMsg(p));
+  }
+
+  // ---------- "Engana a família": primeiro inventam-se mentiras, depois procura-se a verdade ----------
+  const norm = t => String(t).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "").replace(/^(os?|as?|uma?|n[oa]s?|de|com)(?=.{4})/, "");
+  function takeLie(p, d) {
+    const cur = S.cur;
+    if (!cur || cur.type !== "bluff" || cur.phase !== "write" || cur.closed || d.qid !== cur.qid || cur.lies[p.pid]) return;
+    const text = String(d.text || "").replace(/\s+/g, " ").trim().slice(0, 60);
+    if (!norm(text)) return;
+    if (norm(text) === norm(Q().answer)) return send(p.pid, { t: "nolie", qid: cur.qid, why: "Essa está demasiado perto da verdade! 🤫 Inventa outra." });
+    if (Object.values(cur.lies).some(o => norm(o) === norm(text))) return send(p.pid, { t: "nolie", qid: cur.qid, why: "Alguém já inventou essa! Tenta outra." });
+    cur.lies[p.pid] = text;
+    save();
+    send(p.pid, { t: "got", lie: text });
+    beep(660, .06, "square", .05);
+    updateAnswered();
+    if (S.players.filter(p => p.connected).every(p => cur.lies[p.pid])) startPick();
+  }
+  function startPick() {
+    const cur = S.cur, q = Q();
+    if (!cur || cur.phase !== "write") return;
+    const list = Object.entries(cur.lies).map(([by, text]) => ({ by, text }));
+    // se alguém não inventou nada, entram mentiras de reserva para haver sempre escolha
+    for (const text of shuffle(q.fillers || [])) if (list.length < Math.max(3, S.players.length) && !list.some(o => norm(o.text) === norm(text))) list.push({ by: null, text });
+    list.push({ by: "truth", text: q.answer });
+    const opts = shuffle(list);
+    cur.phase = "pick";
+    cur.options = opts.map(o => o.text);
+    cur.by = opts.map(o => o.by);
+    cur.startedAt = Date.now();
+    save();
+    ding();
+    broadcast(p => questionMsg(p));
+    render();
   }
   function questionMsg(p) {
     const q = Q(), cur = S.cur;
     const left = Math.max(0, qTime(q) * 1000 - (Date.now() - cur.startedAt));
+    if (cur.type === "bluff") return { t: "question", qid: cur.qid, kind: "bluff", phase: cur.phase, q: q.q, options: cur.options, leftMs: left, own: cur.by ? cur.by.indexOf(p.pid) : -1 };
     return { t: "question", qid: cur.qid, kind: cur.type === "zoom" ? "mc" : cur.type, q: q.q, options: cur.options, leftMs: left, mult: R().multiplier || 1, about: q.about || null, hide: cur.fifty[p.pid] || [], dbl: !!cur.dbl[p.pid], used: p.used || {}, dblOn: doubleOn() };
   }
 
   function closeQuestion() {
     const cur = S.cur; if (!cur || cur.closed) return;
+    if (cur.phase === "write") return startPick(); // acabou o tempo de inventar
     cur.closed = true;
     const q = Q(), mult = R().multiplier || 1;
     const base = q.points ?? S.quiz.points ?? 1, bon = q.bonus ?? S.quiz.bonus ?? 0.5;
@@ -304,14 +348,17 @@
       if (a) {
         if (cur.type === "order") ok = Array.isArray(a.v) && a.v.length === cur.perm.length && a.v.every((si, k) => cur.perm[si] === k);
         else if (cur.type === "vote") ok = winners.includes(a.v);
+        else if (cur.type === "bluff") ok = cur.by[a.v] === "truth";
         else ok = a.v === q.answer;
       }
       let pts = 0;
-      if (ok) pts = (base + (cur.type !== "vote" && raw.ms <= bonusTime(q) * 1000 ? bon : 0)) * mult;
+      if (ok) pts = (base + (cur.type !== "vote" && cur.type !== "bluff" && raw.ms <= bonusTime(q) * 1000 ? bon : 0)) * mult;
       if (cur.dbl[p.pid]) pts = ok ? pts * 2 : -Math.min(base * mult, p.score); // tudo ou nada, sem ir abaixo de zero
+      const fooled = cur.type === "bluff" ? S.players.filter(o => eff[o.pid] && cur.by[eff[o.pid].v] === p.pid).length : 0;
+      pts += fooled * mult; // 1 ponto por cada pessoa enganada
       p.score += pts;
       S.last.gains[p.pid] = pts;
-      cur.results[p.pid] = { ok, pts, ms: raw ? raw.ms : null, answered: !!raw, copy: raw && raw.copy ? S.players.find(o => o.pid === raw.copy).name : null, dbl: !!cur.dbl[p.pid] };
+      cur.results[p.pid] = { ok, pts, fooled, ms: raw ? raw.ms : null, answered: !!raw, copy: raw && raw.copy ? S.players.find(o => o.pid === raw.copy).name : null, dbl: !!cur.dbl[p.pid] };
     });
     save();
     ding();
@@ -551,7 +598,7 @@
     svg.setAttribute("viewBox", "0 0 100 100");
     svg.innerHTML = `<circle cx="50" cy="50" r="45" fill="rgba(0,0,0,.3)" stroke="rgba(255,255,255,.15)" stroke-width="8"/><circle class="ring" cx="50" cy="50" r="45" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="0"/>`;
     const num = h("div", { class: "num" }, total);
-    const timer = h("div", { class: "timer bonus" }, svg, num);
+    const timer = h("div", { class: "timer" + (cur.type === "bluff" ? "" : " bonus") }, svg, num);
     const answered = h("div", { class: "answered", id: "answered" });
     let media = null, zimg = null;
     if (q.image) {
@@ -560,7 +607,8 @@
       zimg.onerror = () => { media.replaceChildren(h("div", { class: "nophoto" }, "📷 Falta a foto")); };
     }
     let body;
-    if (cur.type === "order") body = h("div", { class: "orderlist" }, cur.options.map((o, i) => h("div", { class: `opt c${i % 6}` }, h("span", { class: "let" }, "•"), h("span", null, o))));
+    if (cur.phase === "write") body = h("div", { class: "invent" }, h("div", { class: "ico" }, "🤥"), h("div", null, "Inventa no telemóvel uma resposta FALSA que pareça verdadeira."), h("small", null, "1 ponto por cada pessoa que enganares. Depois, 1 ponto se descobrires a verdade."));
+    else if (cur.type === "order") body = h("div", { class: "orderlist" }, cur.options.map((o, i) => h("div", { class: `opt c${i % 6}` }, h("span", { class: "let" }, "•"), h("span", null, o))));
     else body = optGrid(cur.options);
     app.replaceChildren(h("div", { class: "screen" },
       qHeader(q),
@@ -585,7 +633,7 @@
       const sec = Math.ceil(left);
       num.textContent = sec;
       ringEl.setAttribute("stroke-dashoffset", String(C * (1 - left / total)));
-      timer.classList.toggle("bonus", el <= bonusTime(q));
+      timer.classList.toggle("bonus", cur.type !== "bluff" && el <= bonusTime(q));
       if (sec !== lastSec && sec <= 5 && sec > 0) beep(440, .08, "square", .06);
       lastSec = sec;
       if (left <= 0) { clearInterval(tick); closeQuestion(); }
@@ -593,10 +641,11 @@
   }
   function updateAnswered() {
     const el = document.getElementById("answered"); if (!el || !S.cur) return;
-    const n = Object.keys(S.cur.answers).length;
-    el.replaceChildren(h("div", null, `${n}/${S.players.length} responderam`),
+    const write = S.cur.phase === "write", done = write ? S.cur.lies : S.cur.answers;
+    const n = Object.keys(done).length;
+    el.replaceChildren(h("div", null, `${n}/${S.players.length} ${write ? "já inventaram" : "responderam"}`),
       h("div", { class: "players", style: "margin-top:1vh;max-width:30vw" }, S.players.map(p => {
-        const a = S.cur.answers[p.pid];
+        const a = done[p.pid];
         return h("div", { class: "ansp" + (a ? " in" : "") }, av(p, "4.2vw"), h("small", null, (a ? "✓ " : "") + p.name + (S.cur.fifty[p.pid] ? " ✂️" : "") + (S.cur.dbl[p.pid] ? " 🎲" : "") + (a && a.copy ? " 🐒" : "")));
       })));
   }
@@ -608,6 +657,17 @@
       body = h("div", { class: "orderlist" }, q.items.map((it, i) => h("div", { class: `opt c${i % 6}` }, h("span", { class: "let" }, i + 1), h("span", null, it.text), it.detail ? h("span", { class: "det" }, it.detail) : null)));
     } else if (cur.type === "vote") {
       body = h("div", { class: "opts" }, cur.options.map((o, i) => h("div", { class: `opt c${i % 6} ${cur.winners.includes(i) ? "win" : "dim"}` }, h("span", { class: "let" }, LET[i]), h("span", null, o), h("span", { class: "cnt" }, `${cur.counts[i]} voto${cur.counts[i] === 1 ? "" : "s"}`))));
+      if (cur.winners.length === 1) body = h("div", null, body, defence(cur.options[cur.winners[0]]));
+    } else if (cur.type === "bluff") {
+      // primeiro caem as mentiras, uma a uma, e só no fim aparece a verdade
+      let k = 0;
+      const lies = cur.by.filter(b => b !== "truth").length;
+      body = h("div", { class: "opts" }, cur.options.map((o, i) => {
+        const truth = cur.by[i] === "truth", victims = S.players.filter(p => cur.eff[p.pid] && cur.eff[p.pid].v === i), author = P(cur.by[i]);
+        const at = (truth ? lies : k++) * 1.6 + .6;
+        return h("div", { class: `opt c${i % 6} bl ${truth ? "truth" : "lie"}`, style: `--at:${at}s` }, h("div", { class: "bltxt" }, h("div", null, o),
+          h("small", null, truth ? "✅ A VERDADE" : author ? `🤥 Mentira de ${author.name}` : "🤥 Mentira do apresentador", victims.length ? ` · ${truth ? "descoberta por" : "enganou"} ${victims.map(v => v.name).join(", ")}` : truth ? " · ninguém descobriu!" : " · não enganou ninguém")));
+      }));
     } else {
       const counts = cur.options.map(() => 0);
       Object.values(cur.eff).forEach(a => { if (a && counts[a.v] != null) counts[a.v]++; });
@@ -616,7 +676,7 @@
     const who = h("div", { class: "who" }, S.players.map(p => {
       const r = cur.results[p.pid] || { answered: false };
       const pts = r.pts > 0 ? `+${fmt(r.pts)}` : r.pts < 0 ? fmt(r.pts) : r.answered ? "" : "sem resposta";
-      return h("div", { class: "chip " + (r.ok ? "ok" : "ko") }, av(p, "2.6vw"), ` ${r.ok ? "✓" : "✗"} ${p.name} `, h("small", null, pts, r.dbl ? " 🎲" : "", r.copy ? ` 🐒 copiou ${r.copy}` : (r.ms != null ? ` · ${(r.ms / 1000).toFixed(1).replace(".", ",")}s` : "")));
+      return h("div", { class: "chip " + (r.ok ? "ok" : "ko") }, av(p, "2.6vw"), ` ${r.ok ? "✓" : "✗"} ${p.name} `, h("small", null, pts, r.dbl ? " 🎲" : "", r.fooled ? ` 🤥 enganou ${r.fooled}` : "", r.copy ? ` 🐒 copiou ${r.copy}` : (r.ms != null ? ` · ${(r.ms / 1000).toFixed(1).replace(".", ",")}s` : "")));
     }));
     app.replaceChildren(h("div", { class: "screen" },
       qHeader(q),
@@ -625,6 +685,19 @@
       body,
       q.note ? h("div", { class: "note" }, q.note) : null,
       who));
+    if (cur.type === "bluff") app.firstChild.style.setProperty("--end", (cur.by.length * 1.6 + .4) + "s");
+    app.firstChild.classList.toggle("bluffrev", cur.type === "bluff");
+  }
+  // o mais votado tem 10 segundos para se defender em voz alta
+  function defence(name) {
+    const num = h("b", null, "10"), box = h("div", { class: "defence" }, `🎤 ${name}, tens `, num, " segundos para te defenderes!");
+    const t0 = Date.now();
+    tick = setInterval(() => {
+      const l = Math.max(0, 10 - Math.floor((Date.now() - t0) / 1000));
+      num.textContent = l;
+      if (!l) { clearInterval(tick); beep(220, .4, "sawtooth", .1); box.replaceChildren("⏰ Acabou o tempo. Culpado!"); }
+    }, 200);
+    return box;
   }
 
   // ---------- ranking ----------

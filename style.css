@@ -164,3 +164,19 @@ h1.ranktitle{font-size:5vw}
 
 .nophoto{height:100%;display:grid;place-items:center;font-size:2vw;opacity:.7}
 .media.clear{background:none;box-shadow:none}
+
+/* Engana a família */
+.invent{margin-top:4vh;font-size:2.6vw;font-weight:700;max-width:70vw}
+.invent .ico{font-size:9vw;line-height:1.1;animation:lie 1.6s ease-in-out infinite}
+.invent small{display:block;font-size:1.8vw;font-weight:400;opacity:.85;margin-top:1.5vh}
+@keyframes lie{50%{transform:rotate(-12deg) scale(1.1)}}
+.opt.bl{padding:1vw 1.4vw;font-size:2vw}
+.opt.bl small{display:block;font-size:1.45vw;font-weight:600;margin-top:.4vh;opacity:0;animation:blin .4s var(--at) forwards}
+.opt.lie{animation:bldim .4s var(--at) forwards}
+.opt.truth{animation:bltrue .5s var(--at) forwards}
+.bluffrev .note,.bluffrev .who{opacity:0;animation:blin .4s var(--end) forwards}
+@keyframes blin{to{opacity:1}}
+@keyframes bldim{to{background:#3a4a44}}
+@keyframes bltrue{to{transform:scale(1.04);box-shadow:0 0 0 .3vw var(--gold),0 0 2vw var(--gold)}}
+.defence{margin-top:3vh;font-size:2.4vw;font-weight:700;color:var(--gold)}
+.defence b{font-size:3.4vw}

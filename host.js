@@ -474,6 +474,22 @@
     if (st.kind === "final") return renderFinal();
   }
 
+  // quiz já alojado no site, mas encriptado: só abre com a chave que vem no link (depois do #) e nunca sai deste computador
+  const KEY_LS = "quizNatal.host.key";
+  const b64 = t => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+  function siteKey() {
+    const m = /^#k=([\w-]{20,})$/.exec(location.hash);
+    if (m) { localStorage.setItem(KEY_LS, m[1]); history.replaceState(null, "", location.pathname + location.search); }
+    return localStorage.getItem(KEY_LS);
+  }
+  async function siteQuiz(key) {
+    const r = await fetch("quiz.enc", { cache: "no-cache" });
+    if (!r.ok) throw new Error("quiz.enc " + r.status);
+    const buf = new Uint8Array(await r.arrayBuffer());
+    const k = await crypto.subtle.importKey("raw", b64(key), "AES-GCM", false, ["decrypt"]);
+    return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(0, 12) }, k, buf.slice(12))));
+  }
+
   function renderSetup(errs) {
     nextBtn.classList.add("hidden"); hint.classList.add("hidden");
     const saved = localStorage.getItem(LS_KEY);
@@ -500,6 +516,20 @@
       if (missing.length && !confirm("Faltam estas fotos:\n" + missing.join("\n") + "\n\nContinuar mesmo assim?")) return;
       newGame(quiz); startPeer(); render();
     };
+    const key = siteKey();
+    const start = key ? h("button", { class: "btn", onclick: async () => {
+      start.disabled = true; errBox.textContent = "A abrir o quiz…";
+      let quiz;
+      try { quiz = await siteQuiz(key); } catch (e) {
+        console.warn(e); start.disabled = false;
+        errBox.textContent = e.name === "OperationError" ? "A chave do link não abre este quiz. Usa o link completo." : "Não consegui descarregar o quiz. Vê a ligação à internet e tenta outra vez.";
+        return;
+      }
+      const e = validate(quiz);
+      if (e.length) { start.disabled = false; errBox.textContent = e.join("\n"); return; }
+      images = {}; takeImages(quiz);
+      newGame(quiz); startPeer(); render();
+    } }, saved ? "Começar jogo novo" : "Começar") : null;
     const resume = saved ? h("div", { class: "card", style: "margin-top:2vh" },
       h("div", { class: "sub" }, "Há um jogo a meio guardado neste computador."),
       h("button", { class: "btn", onclick: () => {
@@ -511,9 +541,10 @@
     app.replaceChildren(h("div", { class: "screen" },
       h("h1", null, "🎄 Quiz de Natal 🎄"),
       h("div", { class: "card" },
-        h("div", { class: "sub" }, "Escolhe o ficheiro quiz.json. As fotos já vêm lá dentro."),
-        h("button", { class: "btn", onclick: () => file.click() }, "Carregar quiz"),
-        h("button", { class: "btn alt", onclick: () => { newGame(window.DEMO_QUIZ); startPeer(); render(); } }, "Jogo de demonstração"),
+        h("div", { class: "sub" }, key ? "Está tudo pronto. Liga a TV e chama a família!" : "Escolhe o ficheiro quiz.json. As fotos já vêm lá dentro."),
+        start,
+        h("button", { class: key ? "btn alt" : "btn", onclick: () => file.click() }, key ? "Carregar outro ficheiro" : "Carregar quiz"),
+        key ? null : h("button", { class: "btn alt", onclick: () => { newGame(window.DEMO_QUIZ); startPeer(); render(); } }, "Jogo de demonstração"),
         file, errBox),
       resume));
   }

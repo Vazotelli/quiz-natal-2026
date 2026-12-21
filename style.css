@@ -161,3 +161,6 @@ h1.ranktitle{font-size:5vw}
 @keyframes flash{0%{opacity:1}100%{opacity:0}}
 @keyframes boom{from{opacity:0;scale:.2}to{opacity:1;scale:1}}
 @keyframes drop{to{transform:translateY(112vh) rotate(700deg)}}
+
+.nophoto{height:100%;display:grid;place-items:center;font-size:2vw;opacity:.7}
+.media.clear{background:none;box-shadow:none}

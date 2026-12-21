@@ -70,6 +70,16 @@
   const conns = {};      // pid -> DataConnection
   let peer = null, tick = null;
 
+  // fotos que vêm dentro do próprio quiz.json: guardam-se à parte, uma só vez
+  const IMG_KEY = "quizNatal.host.images";
+  function takeImages(quiz) {
+    const own = quiz.images || {};
+    delete quiz.images;
+    for (const [k, v] of Object.entries(own)) if (/^data:image\//.test(v)) images[k] = images[k] || v;
+    try { localStorage.setItem(IMG_KEY, JSON.stringify(own)); } catch (e) { localStorage.removeItem(IMG_KEY); }
+  }
+  const missingImages = quiz => [...new Set(quiz.rounds.flatMap(r => (r.questions || []).map(q => q.image)).filter(n => n && !n.startsWith("demo:") && !images[n] && !/^https?:/.test(n)))];
+
   function save() {
     if (!S) return;
     const copy = { ...S, players: S.players.map(p => ({ ...p, connected: false })) };
@@ -145,7 +155,9 @@
       c.on("data", d => onData(c, d));
       c.on("close", () => { const p = S.players.find(p => conns[p.pid] === c); if (p) { p.connected = false; delete conns[p.pid]; render(true); } });
     });
-    peer.on("disconnected", () => { try { peer.reconnect(); } catch (e) {} });
+    // perder o servidor de encontro não corta quem está a jogar, mas sem ele ninguém volta a entrar
+    const mine = peer;
+    peer.on("disconnected", () => setTimeout(() => { if (peer === mine && !mine.destroyed && mine.disconnected) try { mine.reconnect(); } catch (e) {} }, 1500));
     peer.on("error", e => {
       console.warn("peer error", e.type, e);
       if (e.type === "unavailable-id") { // refresh: o id antigo ainda está preso no servidor
@@ -158,6 +170,7 @@
 
   function onData(c, d) {
     if (!d || typeof d !== "object") return;
+    if (d.t === "ping") { if (c.open) c.send({ t: "pong" }); return; }
     if (d.t === "join") {
       const name = String(d.name || "").trim().slice(0, 16) || "Jogador";
       const pid = String(d.pid || "").slice(0, 40);
@@ -166,7 +179,9 @@
       if (!p) { p = { pid, id: rid(6), name, score: 0, used: {} }; S.players.push(p); beep(1046, .15, "triangle"); }
       else p.name = name;
       if (typeof d.photo === "string" && d.photo.length < 150000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(d.photo)) p.photo = d.photo;
+      const before = conns[pid];
       p.connected = true; conns[pid] = c;
+      if (before && before !== c) try { before.close(); } catch (e) {} // o mesmo telemóvel voltou: a ligação antiga já não serve
       save();
       send(pid, { t: "welcome", name: p.name });
       broadcast(q => ({ t: "roster", players: S.players.filter(o => o !== q).map(o => ({ id: o.id, name: o.name, photo: o.photo || null })) }));
@@ -425,7 +440,7 @@
           try { quiz = JSON.parse(await f.text()); } catch (e) { errBox.textContent = "JSON inválido: " + e.message; return; }
         } else images[f.name] = URL.createObjectURL(f);
       }
-      if (S && S.step >= 0) { render(); return; } // jogo retomado: só precisamos das fotos
+      if (S && S.step >= 0) { if (quiz) takeImages(quiz); render(); return; } // jogo retomado: só precisamos das fotos
       if (!quiz) {
         // só imagens: continuar um jogo guardado
         if (S) { render(); return; }
@@ -433,8 +448,8 @@
       }
       const e = validate(quiz);
       if (e.length) { errBox.textContent = e.join("\n"); return; }
-      const missing = [];
-      quiz.rounds.forEach(r => (r.questions || []).forEach(q => { if (q.image && !q.image.startsWith("demo:") && !images[q.image] && !/^https?:/.test(q.image)) missing.push(q.image); }));
+      takeImages(quiz);
+      const missing = missingImages(quiz);
       if (missing.length && !confirm("Faltam estas fotos:\n" + missing.join("\n") + "\n\nContinuar mesmo assim?")) return;
       newGame(quiz); startPeer(); render();
     };
@@ -442,15 +457,14 @@
       h("div", { class: "sub" }, "Há um jogo a meio guardado neste computador."),
       h("button", { class: "btn", onclick: () => {
         S = JSON.parse(saved); S.players.forEach(p => p.connected = false); startPeer();
-        const needs = S.quiz.rounds.some(r => (r.questions || []).some(q => q.image && !q.image.startsWith("demo:") && !/^https?:/.test(q.image)));
-        if (needs) { errBox.textContent = "Escolhe outra vez as fotos do quiz."; file.click(); } else render();
+        images = JSON.parse(localStorage.getItem(IMG_KEY) || "{}");
+        if (missingImages(S.quiz).length) { errBox.textContent = "Escolhe outra vez as fotos do quiz."; file.click(); } else render();
       } }, "Continuar jogo"),
-      h("button", { class: "btn alt", onclick: () => { localStorage.removeItem(LS_KEY); renderSetup(); } }, "Apagar"),
-      h("div", { class: "sub", style: "font-size:1.2vw" }, "Se o jogo tem fotos, volta a escolhê-las depois de continuar (botão 'Carregar quiz').")) : null;
+      h("button", { class: "btn alt", onclick: () => { localStorage.removeItem(LS_KEY); localStorage.removeItem(IMG_KEY); renderSetup(); } }, "Apagar")) : null;
     app.replaceChildren(h("div", { class: "screen" },
       h("h1", null, "🎄 Quiz de Natal 🎄"),
       h("div", { class: "card" },
-        h("div", { class: "sub" }, "Escolhe o ficheiro do quiz (.json) e as fotos, tudo de uma vez."),
+        h("div", { class: "sub" }, "Escolhe o ficheiro quiz.json. As fotos já vêm lá dentro."),
         h("button", { class: "btn", onclick: () => file.click() }, "Carregar quiz"),
         h("button", { class: "btn alt", onclick: () => { newGame(window.DEMO_QUIZ); startPeer(); render(); } }, "Jogo de demonstração"),
         file, errBox),
@@ -542,7 +556,8 @@
     let media = null, zimg = null;
     if (q.image) {
       zimg = h("img", { src: imgSrc(q.image), alt: "", style: cur.type === "zoom" ? "" : "object-fit:contain" });
-      media = h("div", { class: "media" }, zimg);
+      media = h("div", { class: "media" + (cur.type === "zoom" ? "" : " clear") }, zimg);
+      zimg.onerror = () => { media.replaceChildren(h("div", { class: "nophoto" }, "📷 Falta a foto")); };
     }
     let body;
     if (cur.type === "order") body = h("div", { class: "orderlist" }, cur.options.map((o, i) => h("div", { class: `opt c${i % 6}` }, h("span", { class: "let" }, "•"), h("span", null, o))));
@@ -606,7 +621,7 @@
     app.replaceChildren(h("div", { class: "screen" },
       qHeader(q),
       h("div", { class: "qtext", style: "font-size:2.8vw" }, q.q),
-      q.image ? h("div", { class: "media", style: "height:25vh;width:44vw" }, h("img", { src: imgSrc(q.image), alt: "", style: "object-fit:contain" })) : null,
+      q.image ? h("div", { class: "media clear", style: "height:30vh;width:60vw" }, h("img", { src: imgSrc(q.image), alt: "", style: "object-fit:contain" })) : null,
       body,
       q.note ? h("div", { class: "note" }, q.note) : null,
       who));
@@ -679,8 +694,13 @@
     app.replaceChildren(h("div", { class: "screen rank" },
       h("h1", { class: "ranktitle" }, "🏆 " + win.map(p => p.name).join(" & ") + " 🏆"),
       podiumEl(true),
-      h("button", { class: "btn alt newgame", onclick: () => { if (confirm("Apagar este jogo e voltar ao início?")) { localStorage.removeItem(LS_KEY); location.reload(); } } }, "Novo jogo")));
+      h("button", { class: "btn alt newgame", onclick: () => { if (confirm("Apagar este jogo e voltar ao início?")) { localStorage.removeItem(LS_KEY); localStorage.removeItem(IMG_KEY); location.reload(); } } }, "Novo jogo")));
   }
+
+  // a TV não pode adormecer a meio do jogo
+  async function keepAwake() { try { await navigator.wakeLock.request("screen"); } catch (e) {} }
+  document.addEventListener("click", keepAwake, { once: true });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") keepAwake(); });
 
   // arranque
   renderSetup();

@@ -45,7 +45,7 @@ window.HOWTO = (() => {
   };
   return [
     { title: "Como é que isto funciona?", panels: [
-      ["tv", "A TV manda, tu obedeces", "A pergunta aparece na TV. No telemóvel só respondes. Tens 30 segundos."],
+      ["tv", "A TV manda, tu obedeces", "A pergunta aparece na TV. No telemóvel só respondes. Tens 30 segundos (1 minuto nas de ordenar)."],
       ["fast", "Quem pensa muito, perde", "Certo vale 1 ponto. Certo nos primeiros 15 segundos vale 1,5."],
       ["rank", "Glória ou loiça", "Depois de cada pergunta há pódio. O último é humilhado em público."],
       ["mime", "Mímica a pares", "O 1.º salva o último, o 2.º salva o 3.º. Acertaram? 2 pontos para cada um."]

@@ -7,7 +7,7 @@
   let me = JSON.parse(localStorage.getItem(LS) || "null");
   if (!me || !me.pid) { me = { pid: "p" + Math.random().toString(36).slice(2) + Date.now().toString(36), name: "" }; }
   const saveMe = () => localStorage.setItem(LS, JSON.stringify(me));
-  let roster = [], openQ = null;
+  let roster = [], openQ = null, picked = []; // picked: ordem já escolhida, sobrevive a uma quebra de ligação
   let peer = null, conn = null, timerInt = null, retry = null;
 
   function h(tag, attrs, ...kids) {
@@ -74,37 +74,88 @@
 
   function connecting(txt) { show(h("div", { class: "big" }, "⏳"), h("div", { class: "txt" }, txt || "A ligar à TV…")); }
 
-  function connect() {
-    connecting();
-    if (!peer || peer.destroyed) {
-      peer = new Peer({ debug: 1 });
-      peer.on("open", openConn);
-      peer.on("disconnected", () => { try { peer.reconnect(); } catch (e) {} });
-      peer.on("error", e => { console.warn(e.type, e); if (e.type === "peer-unavailable") scheduleRetry("A TV ainda não está pronta. A tentar outra vez…"); else if (e.type === "network" || e.type === "server-error") scheduleRetry("Sem ligação. A tentar outra vez…"); });
-    } else if (peer.open) openConn();
+  // ---------- ligação à TV ----------
+  // Só existe uma ligação e uma tentativa de cada vez. Se cair (telemóvel bloqueado, troca de rede),
+  // aparece um aviso por cima do ecrã e volta a ligar sozinho.
+  let lastRx = 0, joined = false, tries = 0;
+  const alive = () => !!(conn && conn.open && joined);
+  function banner(txt) {
+    let b = document.getElementById("net");
+    if (!txt) { if (b) b.remove(); return; }
+    if (!b) { b = h("div", { id: "net" }); document.body.append(b); }
+    b.textContent = txt;
   }
-  function scheduleRetry(msg) {
-    connecting(msg);
+  function dropConn() { // larga a ligação antes de a fechar, para o "close" dela não pedir outra
+    const c = conn; conn = null; joined = false;
+    if (c) try { c.close(); } catch (e) {}
+  }
+  function dropPeer() {
+    dropConn();
+    const p = peer; peer = null;
+    if (p) try { p.destroy(); } catch (e) {}
+  }
+  function connect() { if (!openQ) connecting(); dial(); }
+  function dial() {
     clearTimeout(retry);
-    retry = setTimeout(() => { if (peer && peer.open) openConn(); else { try { peer.destroy(); } catch (e) {} peer = null; connect(); } }, 2500);
+    dropPeer();
+    const p = peer = new Peer({ debug: 1 });
+    p.on("open", () => { if (p === peer && !conn) openConn(); });
+    p.on("error", e => {
+      if (p !== peer) return;
+      console.warn(e.type, e);
+      if (alive()) return; // perder o servidor de encontro não afeta quem já está ligado à TV
+      retryIn(1500 + Math.min(tries, 5) * 700, e.type === "peer-unavailable" ? "A TV ainda não está pronta. A tentar outra vez…" : "Sem ligação. A tentar outra vez…");
+    });
+    retry = setTimeout(() => retryIn(300), 12000); // se não entrar em 12 s, recomeça do zero
+  }
+  function retryIn(ms, msg) {
+    dropConn();
+    tries++;
+    banner(msg || "A voltar a ligar…");
+    clearTimeout(retry);
+    retry = setTimeout(dial, ms);
   }
   function openConn() {
-    try { conn && conn.close(); } catch (e) {}
-    conn = peer.connect(room, { reliable: true });
-    const c = conn;
-    c.on("open", () => c.send({ t: "join", name: me.name, pid: me.pid, photo: me.photo || null }));
-    c.on("data", onMsg);
-    c.on("close", () => { if (c === conn) { scheduleRetry("Ligação perdida. A voltar a ligar…"); } });
-    c.on("error", () => { if (c === conn) scheduleRetry("Ligação perdida. A voltar a ligar…"); });
+    const c = conn = peer.connect(room, { reliable: true });
+    c.on("open", () => { if (c === conn) c.send({ t: "join", name: me.name, pid: me.pid, photo: me.photo || null }); });
+    c.on("data", d => {
+      if (c !== conn) return;
+      lastRx = Date.now();
+      if (!joined) { joined = true; tries = 0; clearTimeout(retry); banner(null); }
+      onMsg(d);
+    });
+    const lost = () => { if (c === conn) retryIn(500); };
+    c.on("close", lost);
+    c.on("error", lost);
   }
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && me.room === room && me.name && (!conn || !conn.open)) connect(); });
+  // sinal de vida de 3 em 3 s: apanha ligações que morreram sem avisar
+  const ping = () => send({ t: "ping" });
+  setInterval(() => {
+    if (document.visibilityState !== "visible" || !alive()) return;
+    if (Date.now() - lastRx > 10000) return retryIn(100);
+    ping();
+  }, 3000);
+  function wake() {
+    if (document.visibilityState !== "visible" || me.room !== room || !me.name || !peer) return;
+    keepAwake();
+    if (!alive()) { tries = 0; banner("A voltar a ligar…"); return dial(); }
+    const t = Date.now();
+    lastRx = t; ping();
+    setTimeout(() => { if (alive() && lastRx <= t) retryIn(100); }, 2500);
+  }
+  document.addEventListener("visibilitychange", wake);
+  window.addEventListener("online", wake);
+  // não deixa o ecrã bloquear durante o jogo (nos telemóveis que o permitem)
+  async function keepAwake() { try { await navigator.wakeLock.request("screen"); } catch (e) {} }
+  document.addEventListener("click", keepAwake, { once: true });
 
   function send(m) { if (conn && conn.open) conn.send(m); }
 
   function onMsg(d) {
     if (!d || typeof d !== "object") return;
     switch (d.t) {
-      case "welcome": me.name = d.name; saveMe(); show(h("div", { class: "big" }, "✅ Entraste!"), h("div", { class: "txt" }, "Olha para a TV. O jogo começa já.")); break;
+      case "pong": break;
+      case "welcome": me.name = d.name; saveMe(); break; // o ecrã certo vem logo a seguir
       case "roster": roster = Array.isArray(d.players) ? d.players : []; break;
       case "mime": mime(d); break;
       case "lobby": show(h("div", { class: "big" }, "✅ Entraste!"), h("div", { class: "txt" }, "À espera que o jogo comece…")); break;
@@ -112,7 +163,7 @@
         if (d.alarm) buzz([200, 100, 200, 100, 500]);
         show(h("div", { class: "res" }, d.end ? "🏆" : d.alarm ? "🚨" : "📺"), h("div", { class: "big" }, "Olha para a TV!"), d.end ? h("div", { class: "txt" }, "Feliz Natal! 🎄") : null);
         break;
-      case "question": if (openQ !== d.qid) buzz(80); openQ = d.qid; question(d); break;
+      case "question": if (openQ !== d.qid) { buzz(80); picked = []; } openQ = d.qid; question(d); break;
       case "got": show(h("div", { class: "big" }, d.copy ? "🐒 Copiaste " + d.copy : "🤞 Resposta enviada"), h("div", { class: "small" }, "À espera dos outros…")); break;
     }
   }
@@ -159,7 +210,6 @@
   }
 
   function orderQ(d, head) {
-    const picked = [];
     const list = h("div", { class: "mopts" });
     const status = h("div", { class: "small" }, "Toca pela ordem certa (1º primeiro).");
     const ok = h("button", { class: "btn hidden", onclick: () => send({ t: "answer", qid: d.qid, value: picked.slice() }) }, "Confirmar");

@@ -1,0 +1,687 @@
+/* Quiz de Natal: ecrã da TV (anfitrião).
+   Liga-se aos telemóveis por WebRTC (PeerJS). Guarda o progresso no localStorage
+   para sobreviver a um refresh acidental. */
+(() => {
+  "use strict";
+  const LS_KEY = "quizNatal.host.v1";
+  const app = document.getElementById("app");
+  const nextBtn = document.getElementById("nextBtn");
+  const hint = document.getElementById("hint");
+
+  // ---------- util ----------
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    if (attrs) for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === "class") el.className = v;
+      else if (k === "style") el.style.cssText = v;
+      else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v);
+    }
+    for (const k of kids.flat()) {
+      if (k == null || k === false) continue;
+      el.append(k instanceof Node ? k : document.createTextNode(String(k)));
+    }
+    return el;
+  }
+  const LET = "ABCDEF";
+  const fmt = n => (Math.round(n * 100) / 100).toString().replace(".", ",");
+  const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const rid = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => "abcdefghjkmnpqrstuvwxyz23456789"[b % 31]).join("");
+
+  // snow
+  (function snow() {
+    const s = document.getElementById("snow");
+    for (let i = 0; i < 40; i++) {
+      const f = h("div", { class: "flake", style: `left:${Math.random() * 100}vw;font-size:${8 + Math.random() * 18}px;animation-duration:${8 + Math.random() * 12}s;animation-delay:${-Math.random() * 20}s` }, "❄");
+      s.append(f);
+    }
+  })();
+
+  // ---------- som ----------
+  let muted = false, actx = null;
+  function beep(freq, dur = 0.12, type = "sine", vol = 0.15) {
+    if (muted) return;
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.type = type; o.frequency.value = freq; g.gain.value = vol;
+      o.connect(g); g.connect(actx.destination);
+      g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + dur);
+      o.start(); o.stop(actx.currentTime + dur);
+    } catch (e) {}
+  }
+  const jingle = () => [659, 659, 659, 0, 659, 659, 659, 0, 659, 784, 523, 587, 659].forEach((f, i) => f && setTimeout(() => beep(f, 0.18, "triangle"), i * 150));
+  const ding = () => { beep(880, 0.25, "triangle"); setTimeout(() => beep(1320, 0.35, "triangle"), 120); };
+
+  // rufar de tambores a acelerar e fanfarra na revelação
+  const UNLOCK_MS = 7000;
+  let unlockAt = 0, fan = [];
+  function clearFanfare() { fan.forEach(clearTimeout); fan = []; }
+  function fanfare() {
+    clearFanfare();
+    for (let t = 400, gap = 260; t < 6000; t += gap, gap = Math.max(55, gap * .94)) fan.push(setTimeout(() => beep(85, .09, "triangle", .3), t));
+    [523, 659, 784, 1047, 784, 1047].forEach((f, i) => fan.push(setTimeout(() => beep(f, i > 4 ? .8 : .2, "sawtooth", .1), 6100 + i * 130)));
+  }
+
+  // ---------- estado ----------
+  let S = null;          // estado persistente
+  let images = {};       // nome do ficheiro -> objectURL
+  const conns = {};      // pid -> DataConnection
+  let peer = null, tick = null;
+
+  function save() {
+    if (!S) return;
+    const copy = { ...S, players: S.players.map(p => ({ ...p, connected: false })) };
+    try { localStorage.setItem(LS_KEY, JSON.stringify(copy)); } catch (e) {}
+  }
+
+  function buildSteps(quiz) {
+    const steps = window.HOWTO.map((_, n) => ({ kind: "howto", n }));
+    quiz.rounds.forEach((r, ri) => {
+      steps.push({ kind: "round", ri });
+      if (r.type === "mime") {
+        steps.push({ kind: "mime", ri, pi: 0 }, { kind: "mime", ri, pi: 1 }, { kind: "rank", ri, end: true });
+        return;
+      }
+      r.questions.forEach((q, qi) => {
+        const lastQ = qi === r.questions.length - 1;
+        steps.push({ kind: "q", ri, qi });
+        // depois da última pergunta do jogo vai-se direto ao pódio final, para manter o suspense
+        if (!(lastQ && ri === quiz.rounds.length - 1)) steps.push({ kind: "rank", ri, end: lastQ });
+      });
+    });
+    steps.push({ kind: "final" });
+    // a ajuda secreta revela-se quando faltam 5 perguntas
+    const qs = steps.map((x, i) => x.kind === "q" ? i : -1).filter(i => i >= 0);
+    if (qs.length > 5) steps.splice(qs[qs.length - 5], 0, { kind: "unlock" });
+    return steps;
+  }
+
+  function validate(quiz) {
+    const errs = [];
+    if (!quiz || !Array.isArray(quiz.rounds) || !quiz.rounds.length) return ["O ficheiro não tem 'rounds'."];
+    quiz.rounds.forEach((r, ri) => {
+      if (r.type === "mime") { if (!Array.isArray(r.words) || r.words.length < 2) errs.push(`Ronda ${ri + 1}: a mímica precisa de 'words'.`); return; }
+      if (!Array.isArray(r.questions)) { errs.push(`Ronda ${ri + 1}: falta 'questions'.`); return; }
+      r.questions.forEach((q, qi) => {
+        const at = `Ronda ${ri + 1}, pergunta ${qi + 1}`;
+        if (!q.q) errs.push(`${at}: falta o texto 'q'.`);
+        const t = q.type || "mc";
+        if (t === "mc" || t === "zoom") {
+          if (!Array.isArray(q.options) || q.options.length < 2) errs.push(`${at}: precisa de 'options'.`);
+          else if (!(q.answer >= 0 && q.answer < q.options.length)) errs.push(`${at}: 'answer' tem de ser o índice (0 = primeira opção).`);
+          if (t === "zoom" && !q.image) errs.push(`${at}: falta 'image'.`);
+        } else if (t === "order") {
+          if (!Array.isArray(q.items) || q.items.length < 2) errs.push(`${at}: precisa de 'items'.`);
+        } else if (t !== "vote") errs.push(`${at}: tipo '${t}' desconhecido.`);
+      });
+    });
+    return errs;
+  }
+
+  function newGame(quiz) {
+    const old = S;
+    S = {
+      room: (old && old.room) || "natal-" + rid(6),
+      quiz,
+      steps: buildSteps(quiz),
+      step: -1,             // -1 = lobby
+      players: old ? old.players.map(p => ({ ...p, score: 0, used: {} })) : [],
+      cur: null,            // pergunta em curso
+      last: null,           // posições e ganhos para o ecrã de ranking
+      mime: null,           // mímica em curso
+      usedWords: []
+    };
+    save();
+  }
+
+  // ---------- rede ----------
+  function startPeer() {
+    if (peer) return;
+    peer = new Peer(S.room, { debug: 1 });
+    peer.on("open", () => render());
+    peer.on("connection", c => {
+      c.on("data", d => onData(c, d));
+      c.on("close", () => { const p = S.players.find(p => conns[p.pid] === c); if (p) { p.connected = false; delete conns[p.pid]; render(true); } });
+    });
+    peer.on("disconnected", () => { try { peer.reconnect(); } catch (e) {} });
+    peer.on("error", e => {
+      console.warn("peer error", e.type, e);
+      if (e.type === "unavailable-id") { // refresh: o id antigo ainda está preso no servidor
+        peer.destroy(); peer = null; setTimeout(startPeer, 3000);
+      }
+    });
+  }
+  function send(pid, msg) { const c = conns[pid]; if (c && c.open) try { c.send(msg); } catch (e) {} }
+  function broadcast(fn) { S.players.forEach(p => send(p.pid, typeof fn === "function" ? fn(p) : fn)); }
+
+  function onData(c, d) {
+    if (!d || typeof d !== "object") return;
+    if (d.t === "join") {
+      const name = String(d.name || "").trim().slice(0, 16) || "Jogador";
+      const pid = String(d.pid || "").slice(0, 40);
+      if (!pid) return;
+      let p = S.players.find(p => p.pid === pid);
+      if (!p) { p = { pid, id: rid(6), name, score: 0, used: {} }; S.players.push(p); beep(1046, .15, "triangle"); }
+      else p.name = name;
+      if (typeof d.photo === "string" && d.photo.length < 150000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(d.photo)) p.photo = d.photo;
+      p.connected = true; conns[pid] = c;
+      save();
+      send(pid, { t: "welcome", name: p.name });
+      broadcast(q => ({ t: "roster", players: S.players.filter(o => o !== q).map(o => ({ id: o.id, name: o.name, photo: o.photo || null })) }));
+      syncPlayer(p);
+      render(true);
+    } else if (d.t === "answer") {
+      const p = S.players.find(p => conns[p.pid] === c);
+      const cur = S.cur;
+      if (!p || !cur || cur.closed || d.qid !== cur.qid || cur.answers[p.pid]) return;
+      if (!validAnswer(cur, d.value)) return;
+      registerAnswer(p, { v: d.value, ms: Date.now() - cur.startedAt });
+    } else if (d.t === "help") {
+      const p = S.players.find(p => conns[p.pid] === c);
+      if (p) useHelp(p, d);
+    }
+  }
+
+  function validAnswer(cur, v) {
+    const n = cur.options.length;
+    if (cur.type === "order") return Array.isArray(v) && v.length === n && new Set(v).size === n && v.every(i => Number.isInteger(i) && i >= 0 && i < n);
+    return Number.isInteger(v) && v >= 0 && v < n;
+  }
+  function registerAnswer(p, a) {
+    const cur = S.cur;
+    cur.answers[p.pid] = a;
+    save();
+    send(p.pid, { t: "got", copy: a.copy ? S.players.find(o => o.pid === a.copy).name : null });
+    beep(660, .06, "square", .05);
+    updateAnswered();
+    if (S.players.filter(p => p.connected).every(p => cur.answers[p.pid])) closeQuestion();
+  }
+
+  // ---------- ajudas (cada uma 1x por jogo) ----------
+  function useHelp(p, d) {
+    const cur = S.cur;
+    p.used = p.used || {};
+    if (!cur || cur.closed || d.qid !== cur.qid || cur.answers[p.pid] || p.used[d.kind]) return;
+    const isMc = cur.type === "mc" || cur.type === "zoom";
+    if (d.kind === "fifty" && isMc) {
+      const ans = Q().answer, wrong = shuffle(cur.options.map((_, i) => i).filter(i => i !== ans));
+      cur.fifty[p.pid] = wrong.slice(1); // fica a certa e uma errada
+    } else if (d.kind === "double" && cur.type !== "vote" && doubleOn()) {
+      cur.dbl[p.pid] = true;
+    } else if (d.kind === "copy") {
+      const o = S.players.find(o => o.id === d.target && o !== p);
+      if (!o) return;
+      p.used.copy = true;
+      registerAnswer(p, { copy: o.pid, ms: Date.now() - cur.startedAt });
+      return;
+    } else return;
+    p.used[d.kind] = true;
+    save();
+    beep(988, .1, "triangle");
+    send(p.pid, questionMsg(p));
+    updateAnswered();
+  }
+  const doubleOn = () => S.step > S.steps.findIndex(x => x.kind === "unlock");
+  // segue a cópia até uma resposta verdadeira; se andarem a copiar-se em círculo, ninguém respondeu
+  function resolve(pid) {
+    const seen = new Set();
+    let a = S.cur.answers[pid];
+    while (a && a.copy) { if (seen.has(a.copy)) return null; seen.add(a.copy); a = S.cur.answers[a.copy]; }
+    return a || null;
+  }
+
+  // estado atual para um telemóvel que (re)entra
+  function syncPlayer(p) {
+    const st = S.steps[S.step];
+    if (S.step < 0) send(p.pid, { t: "lobby" });
+    else if (st.kind === "q" && S.cur && !S.cur.closed) {
+      if (S.cur.answers[p.pid]) send(p.pid, { t: "got" });
+      else send(p.pid, questionMsg(p));
+    } else if (st.kind === "mime" && S.mime) send(p.pid, mimeMsg(p));
+    else send(p.pid, { t: "wait" });
+  }
+
+  // ---------- perguntas ----------
+  const Q = () => { const st = S.steps[S.step]; return S.quiz.rounds[st.ri].questions[st.qi]; };
+  const R = () => S.quiz.rounds[S.steps[S.step].ri];
+  const qTime = q => q.time || S.quiz.time || 30;
+  const bonusTime = q => q.bonusTime || S.quiz.bonusTime || 15;
+
+  function startQuestion() {
+    const q = Q(), type = q.type || "mc";
+    let options, perm = null;
+    if (type === "order") { perm = shuffle(q.items.map((_, i) => i)); options = perm.map(i => q.items[i].text); }
+    else if (type === "vote") options = q.options || S.players.map(p => p.name);
+    else options = q.options;
+    S.cur = { qid: rid(5), type, options, perm, answers: {}, startedAt: Date.now(), closed: false, results: null, fifty: {}, dbl: {} };
+    save();
+    broadcast(p => questionMsg(p));
+  }
+  function questionMsg(p) {
+    const q = Q(), cur = S.cur;
+    const left = Math.max(0, qTime(q) * 1000 - (Date.now() - cur.startedAt));
+    return { t: "question", qid: cur.qid, kind: cur.type === "zoom" ? "mc" : cur.type, q: q.q, options: cur.options, leftMs: left, mult: R().multiplier || 1, about: q.about || null, hide: cur.fifty[p.pid] || [], dbl: !!cur.dbl[p.pid], used: p.used || {}, dblOn: doubleOn() };
+  }
+
+  function closeQuestion() {
+    const cur = S.cur; if (!cur || cur.closed) return;
+    cur.closed = true;
+    const q = Q(), mult = R().multiplier || 1;
+    const base = q.points ?? S.quiz.points ?? 1, bon = q.bonus ?? S.quiz.bonus ?? 0.5;
+    let winners = null;
+    const eff = {};
+    S.players.forEach(p => { eff[p.pid] = resolve(p.pid); });
+    cur.eff = eff;
+    S.last = { ranks: ranksNow(), gains: {} };
+    if (cur.type === "vote") {
+      const counts = cur.options.map(() => 0);
+      Object.values(eff).forEach(a => { if (a && counts[a.v] != null) counts[a.v]++; });
+      const max = Math.max(0, ...counts);
+      winners = max > 0 ? counts.map((c, i) => c === max ? i : -1).filter(i => i >= 0) : [];
+      cur.counts = counts; cur.winners = winners;
+    }
+    cur.results = {};
+    S.players.forEach(p => {
+      const raw = cur.answers[p.pid], a = eff[p.pid];
+      let ok = false;
+      if (a) {
+        if (cur.type === "order") ok = Array.isArray(a.v) && a.v.length === cur.perm.length && a.v.every((si, k) => cur.perm[si] === k);
+        else if (cur.type === "vote") ok = winners.includes(a.v);
+        else ok = a.v === q.answer;
+      }
+      let pts = 0;
+      if (ok) pts = (base + (cur.type !== "vote" && raw.ms <= bonusTime(q) * 1000 ? bon : 0)) * mult;
+      if (cur.dbl[p.pid]) pts = ok ? pts * 2 : -Math.min(base * mult, p.score); // tudo ou nada, sem ir abaixo de zero
+      p.score += pts;
+      S.last.gains[p.pid] = pts;
+      cur.results[p.pid] = { ok, pts, ms: raw ? raw.ms : null, answered: !!raw, copy: raw && raw.copy ? S.players.find(o => o.pid === raw.copy).name : null, dbl: !!cur.dbl[p.pid] };
+    });
+    save();
+    ding();
+    broadcast({ t: "wait" });
+    render();
+  }
+
+  function ranksNow() { return Object.fromEntries(S.players.map(p => [p.pid, rankOf(p)])); }
+  function rankOf(p) { return S.players.filter(o => o.score > p.score).length + 1; }
+
+  // ---------- mímica ----------
+  function startMime(st) {
+    const r = S.quiz.rounds[st.ri];
+    if (st.pi === 0 || !S.pairs) {
+      const o = S.players.slice().sort((a, b) => b.score - a.score);
+      S.pairs = [];
+      for (let i = 0; i < Math.floor(o.length / 2); i++) S.pairs.push([o[i].pid, o[o.length - 1 - i].pid]);
+      S.last = { ranks: ranksNow(), gains: {} };
+    }
+    const pair = S.pairs[st.pi];
+    if (!pair) { S.mime = null; return false; }
+    const free = r.words.filter(w => !S.usedWords.includes(w));
+    const word = shuffle(free.length ? free : r.words)[0];
+    S.usedWords.push(word);
+    S.mime = { key: rid(5), mimer: pair[0], guesser: pair[1], word, phase: "intro", ok: null, time: r.time || 30, pts: r.points || 2 };
+    broadcast(p => mimeMsg(p));
+    return true;
+  }
+  const P = pid => S.players.find(p => p.pid === pid);
+  function mimeMsg(p) {
+    const m = S.mime, base = { t: "mime", key: m.key, phase: m.phase, mimer: P(m.mimer).name, guesser: P(m.guesser).name, ok: m.ok };
+    if (p.pid === m.mimer) return { ...base, role: "mimer", word: m.word };
+    return { ...base, role: p.pid === m.guesser ? "guesser" : "watch" };
+  }
+  function mimePhase(phase) {
+    S.mime.phase = phase;
+    if (phase === "run") S.mime.startedAt = Date.now();
+    save(); broadcast(p => mimeMsg(p)); render();
+  }
+  function finishMime(ok) {
+    const m = S.mime; if (!m || m.phase === "done" || m.phase === "intro") return;
+    m.ok = ok;
+    if (ok) [m.mimer, m.guesser].forEach(pid => { P(pid).score += m.pts; S.last.gains[pid] = (S.last.gains[pid] || 0) + m.pts; });
+    if (ok) ding(); else beep(180, .5, "sawtooth", .1);
+    mimePhase("done");
+  }
+
+  // ---------- navegação ----------
+  function next() {
+    if (!S) return;
+    if (S.step >= 0) {
+      const st = S.steps[S.step];
+      if (st.kind === "q" && S.cur && !S.cur.closed) { closeQuestion(); return; }
+      if (st.kind === "final") return;
+      if (st.kind === "unlock" && Date.now() - unlockAt < UNLOCK_MS) { unlockAt = 0; clearFanfare(); render(); return; } // 1.º toque salta a animação
+      if (st.kind === "mime" && S.mime && S.mime.phase !== "done") {
+        if (S.mime.phase === "intro") mimePhase("run");
+        else if (S.mime.phase === "run") mimePhase("judge");
+        else finishMime(false);
+        return;
+      }
+    } else if (!S.players.length && !confirm("Ainda não entrou ninguém. Começar mesmo assim?")) return;
+    S.step++;
+    S.cur = null;
+    S.mime = null;
+    const st = S.steps[S.step];
+    if (st.kind === "q") startQuestion();
+    else if (st.kind === "mime") { if (!startMime(st)) return next(); }
+    else if (st.kind === "rank") { /* os telemóveis já mostram o resultado e a posição */ }
+    else if (st.kind === "final") { jingle(); broadcast({ t: "wait", end: true }); }
+    else if (st.kind === "unlock") { unlockAt = Date.now(); broadcast({ t: "wait", alarm: true }); fanfare(); }
+    else broadcast({ t: "wait" });
+    if (st.kind === "round") jingle();
+    save();
+    render();
+  }
+
+  document.addEventListener("keydown", e => {
+    if (e.target.tagName === "INPUT") return;
+    if (e.key === " " || e.key === "ArrowRight" || e.key === "Enter") { e.preventDefault(); next(); }
+    else if (e.key === "m" || e.key === "M") muted = !muted;
+    else if (e.key === "f" || e.key === "F") { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}); }
+  });
+  nextBtn.onclick = next;
+
+  // ---------- ecrãs ----------
+  function playUrl() {
+    const u = new URL("play.html", location.href);
+    u.searchParams.set("r", S.room);
+    return u.toString();
+  }
+  function qrImg(text) {
+    const qr = qrcode(0, "M"); qr.addData(text); qr.make();
+    return h("img", { src: qr.createDataURL(8, 2), alt: "QR code" });
+  }
+
+  function render(soft) {
+    if (soft && S && S.step >= 0) { // alguém entrou ou saiu a meio: não mexer no temporizador nem nas animações
+      updateAnswered();
+      return;
+    }
+    clearInterval(tick); tick = null;
+    if (!S) return renderSetup();
+    nextBtn.classList.remove("hidden"); hint.classList.remove("hidden");
+    if (S.step < 0) return renderLobby();
+    const st = S.steps[S.step];
+    if (st.kind === "howto") return renderHowto(st);
+    if (st.kind === "unlock") return renderUnlock();
+    if (st.kind === "round") return renderRound(st);
+    if (st.kind === "q") return S.cur && S.cur.closed ? renderReveal() : renderQuestion();
+    if (st.kind === "rank") return renderRank(st);
+    if (st.kind === "mime") return renderMime();
+    if (st.kind === "final") return renderFinal();
+  }
+
+  function renderSetup(errs) {
+    nextBtn.classList.add("hidden"); hint.classList.add("hidden");
+    const saved = localStorage.getItem(LS_KEY);
+    const file = h("input", { type: "file", multiple: "", accept: ".json,image/*", class: "hidden" });
+    const errBox = h("div", { class: "err" }, errs ? errs.join("\n") : "");
+    file.onchange = async () => {
+      images = {};
+      let quiz = null;
+      for (const f of file.files) {
+        if (f.name.toLowerCase().endsWith(".json")) {
+          try { quiz = JSON.parse(await f.text()); } catch (e) { errBox.textContent = "JSON inválido: " + e.message; return; }
+        } else images[f.name] = URL.createObjectURL(f);
+      }
+      if (S && S.step >= 0) { render(); return; } // jogo retomado: só precisamos das fotos
+      if (!quiz) {
+        // só imagens: continuar um jogo guardado
+        if (S) { render(); return; }
+        errBox.textContent = "Escolhe o ficheiro .json do quiz (e as fotos ao mesmo tempo)."; return;
+      }
+      const e = validate(quiz);
+      if (e.length) { errBox.textContent = e.join("\n"); return; }
+      const missing = [];
+      quiz.rounds.forEach(r => (r.questions || []).forEach(q => { if (q.image && !q.image.startsWith("demo:") && !images[q.image] && !/^https?:/.test(q.image)) missing.push(q.image); }));
+      if (missing.length && !confirm("Faltam estas fotos:\n" + missing.join("\n") + "\n\nContinuar mesmo assim?")) return;
+      newGame(quiz); startPeer(); render();
+    };
+    const resume = saved ? h("div", { class: "card", style: "margin-top:2vh" },
+      h("div", { class: "sub" }, "Há um jogo a meio guardado neste computador."),
+      h("button", { class: "btn", onclick: () => {
+        S = JSON.parse(saved); S.players.forEach(p => p.connected = false); startPeer();
+        const needs = S.quiz.rounds.some(r => (r.questions || []).some(q => q.image && !q.image.startsWith("demo:") && !/^https?:/.test(q.image)));
+        if (needs) { errBox.textContent = "Escolhe outra vez as fotos do quiz."; file.click(); } else render();
+      } }, "Continuar jogo"),
+      h("button", { class: "btn alt", onclick: () => { localStorage.removeItem(LS_KEY); renderSetup(); } }, "Apagar"),
+      h("div", { class: "sub", style: "font-size:1.2vw" }, "Se o jogo tem fotos, volta a escolhê-las depois de continuar (botão 'Carregar quiz').")) : null;
+    app.replaceChildren(h("div", { class: "screen" },
+      h("h1", null, "🎄 Quiz de Natal 🎄"),
+      h("div", { class: "card" },
+        h("div", { class: "sub" }, "Escolhe o ficheiro do quiz (.json) e as fotos, tudo de uma vez."),
+        h("button", { class: "btn", onclick: () => file.click() }, "Carregar quiz"),
+        h("button", { class: "btn alt", onclick: () => { newGame(window.DEMO_QUIZ); startPeer(); render(); } }, "Jogo de demonstração"),
+        file, errBox),
+      resume));
+  }
+
+  function renderLobby() {
+    const online = peer && peer.open;
+    app.replaceChildren(h("div", { class: "screen" },
+      h("h1", null, S.quiz.title || "Quiz de Natal"),
+      h("div", { class: "lobby" },
+        h("div", null,
+          online ? h("div", { class: "qr" }, qrImg(playUrl())) : h("div", { class: "sub" }, "A ligar ao servidor…"),
+          h("div", { class: "code" }, online ? playUrl().replace(/^https?:\/\//, "") : "")),
+        h("div", null,
+          h("h2", null, "Aponta a câmara, tira uma selfie e escolhe a tua alcunha"),
+          h("div", { class: "players" }, S.players.length ? S.players.map(p => h("div", { class: "lobbyp" + (p.connected ? "" : " off") }, av(p, "9vw"), h("div", null, p.name))) : h("div", { class: "sub" }, "À espera de jogadores…")),
+          h("div", { class: "sub", style: "margin-top:3vh" }, "Quando estiverem todos, carrega em Seguinte.")))));
+  }
+
+  function renderHowto(st) {
+    const s = window.HOWTO[st.n];
+    app.replaceChildren(h("div", { class: "screen howto n" + s.panels.length },
+      h("h1", null, s.title),
+      h("div", { class: "panels" }, s.panels.map((p, i) => {
+        const art = h("div", { class: "art" }); art.innerHTML = p.svg; // SVG fixo do próprio jogo
+        return h("div", { class: "panel k" + i }, art, h("div", { class: "cap" }, h("b", null, p.head), h("div", null, p.text)));
+      })),
+      s.foot ? h("div", { class: "foot" }, s.foot) : null));
+  }
+
+  function renderUnlock() {
+    const skip = Date.now() - unlockAt >= UNLOCK_MS;
+    app.replaceChildren(h("div", { class: "screen unlock" + (skip ? " done" : "") },
+      h("div", { class: "beams" }),
+      h("div", { class: "news" }, h("div", { class: "alarm" }, "🚨 ATENÇÃO 🚨"), h("div", null, "Interrompemos este quiz para uma notícia de última hora…")),
+      h("div", { class: "gift" }, "🎁"),
+      h("div", { class: "flash" }),
+      h("div", { class: "reveal" },
+        h("div", { class: "sub" }, "Nova ajuda desbloqueada!"),
+        h("h1", null, "🎲 Dobro ou lixo-me 🎲"),
+        h("div", { class: "deal" },
+          h("div", { class: "good" }, h("div", { class: "ico" }, "🤑"), h("b", null, "Acertas"), h("div", null, "Pontos a DOBRAR")),
+          h("div", { class: "or" }, "ou"),
+          h("div", { class: "badd" }, h("div", { class: "ico" }, "🗑️"), h("b", null, "Falhas"), h("div", null, "Lixaste-te: perdes pontos"))),
+        h("div", { class: "sub" }, "Só podes usar uma vez. Faltam 5 perguntas. Ativa no telemóvel ANTES de responder!")),
+      h("div", { class: "conf" }, Array.from({ length: 60 }, (_, i) => h("i", { style: `left:${Math.random() * 100}%;background:${["#f5c542", "#d7263d", "#7ff0de", "#fff", "#2e86de"][i % 5]};animation-delay:${(skip ? 0 : 6) + Math.random() * 2}s` })))));
+  }
+
+  function renderRound(st) {
+    const r = S.quiz.rounds[st.ri];
+    app.replaceChildren(h("div", { class: "screen" },
+      h("div", { class: "round-num" }, `Ronda ${st.ri + 1} de ${S.quiz.rounds.length}`),
+      h("h1", null, r.name),
+      r.description ? h("div", { class: "round-desc" }, r.description) : null,
+      r.multiplier > 1 ? h("h2", { style: "color:var(--gold)" }, `Pontos a ×${r.multiplier}!`) : null));
+  }
+
+  // avatar: selfie ou, se não houver, a inicial
+  function av(p, size) {
+    return p.photo ? h("img", { class: "av", src: p.photo, alt: "", style: `width:${size};height:${size}` })
+      : h("div", { class: "av ini", style: `width:${size};height:${size};font-size:calc(${size} * .5)` }, p.name.slice(0, 1).toUpperCase());
+  }
+
+  function imgSrc(name) { return (window.DEMO_IMAGES || {})[name] || images[name] || name; }
+
+  function qHeader(q) {
+    const st = S.steps[S.step], r = R();
+    const nQ = r.questions.length;
+    return h("div", { class: "qtop" },
+      h("span", { class: "tag" }, `${r.name} · ${st.qi + 1}/${nQ}`),
+      q.about ? h("span", { class: "tag gold" }, `Sobre: ${q.about}`) : h("span"),
+      r.multiplier > 1 ? h("span", { class: "tag gold" }, `×${r.multiplier}`) : h("span", { class: "tag" }, `${S.players.length} jogadores`));
+  }
+
+  function optGrid(opts, cls) {
+    return h("div", { class: "opts" }, opts.map((o, i) => h("div", { class: `opt c${i % 6} ${cls ? cls(i) : ""}` }, h("span", { class: "let" }, LET[i]), h("span", null, o))));
+  }
+
+  function renderQuestion() {
+    const q = Q(), cur = S.cur, total = qTime(q);
+    const C = 2 * Math.PI * 45;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 100 100");
+    svg.innerHTML = `<circle cx="50" cy="50" r="45" fill="rgba(0,0,0,.3)" stroke="rgba(255,255,255,.15)" stroke-width="8"/><circle class="ring" cx="50" cy="50" r="45" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="0"/>`;
+    const num = h("div", { class: "num" }, total);
+    const timer = h("div", { class: "timer bonus" }, svg, num);
+    const answered = h("div", { class: "answered", id: "answered" });
+    let media = null, zimg = null;
+    if (q.image) {
+      zimg = h("img", { src: imgSrc(q.image), alt: "", style: cur.type === "zoom" ? "" : "object-fit:contain" });
+      media = h("div", { class: "media" }, zimg);
+    }
+    let body;
+    if (cur.type === "order") body = h("div", { class: "orderlist" }, cur.options.map((o, i) => h("div", { class: `opt c${i % 6}` }, h("span", { class: "let" }, "•"), h("span", null, o))));
+    else body = optGrid(cur.options);
+    app.replaceChildren(h("div", { class: "screen" },
+      qHeader(q),
+      h("div", { class: "qtext" }, q.q),
+      media ? h("div", { class: "row" }, media, h("div", { class: "qwrap" }, timer, answered)) : h("div", { class: "row" }, timer, answered),
+      body));
+    if (zimg && cur.type === "zoom") {
+      const zf = q.zoomFrom || 6;
+      zimg.style.transformOrigin = `${q.zoomX ?? 50}% ${q.zoomY ?? 50}%`;
+      zimg.style.transform = `scale(${zf})`;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        zimg.style.transition = `transform ${Math.max(5, total - 5)}s linear`;
+        zimg.style.transform = "scale(1)";
+      }));
+    }
+    updateAnswered();
+    const ringEl = svg.querySelector(".ring");
+    let lastSec = null;
+    tick = setInterval(() => {
+      const el = (Date.now() - cur.startedAt) / 1000;
+      const left = Math.max(0, total - el);
+      const sec = Math.ceil(left);
+      num.textContent = sec;
+      ringEl.setAttribute("stroke-dashoffset", String(C * (1 - left / total)));
+      timer.classList.toggle("bonus", el <= bonusTime(q));
+      if (sec !== lastSec && sec <= 5 && sec > 0) beep(440, .08, "square", .06);
+      lastSec = sec;
+      if (left <= 0) { clearInterval(tick); closeQuestion(); }
+    }, 100);
+  }
+  function updateAnswered() {
+    const el = document.getElementById("answered"); if (!el || !S.cur) return;
+    const n = Object.keys(S.cur.answers).length;
+    el.replaceChildren(h("div", null, `${n}/${S.players.length} responderam`),
+      h("div", { class: "players", style: "margin-top:1vh;max-width:30vw" }, S.players.map(p => {
+        const a = S.cur.answers[p.pid];
+        return h("div", { class: "ansp" + (a ? " in" : "") }, av(p, "4.2vw"), h("small", null, (a ? "✓ " : "") + p.name + (S.cur.fifty[p.pid] ? " ✂️" : "") + (S.cur.dbl[p.pid] ? " 🎲" : "") + (a && a.copy ? " 🐒" : "")));
+      })));
+  }
+
+  function renderReveal() {
+    const q = Q(), cur = S.cur;
+    let body;
+    if (cur.type === "order") {
+      body = h("div", { class: "orderlist" }, q.items.map((it, i) => h("div", { class: `opt c${i % 6}` }, h("span", { class: "let" }, i + 1), h("span", null, it.text), it.detail ? h("span", { class: "det" }, it.detail) : null)));
+    } else if (cur.type === "vote") {
+      body = h("div", { class: "opts" }, cur.options.map((o, i) => h("div", { class: `opt c${i % 6} ${cur.winners.includes(i) ? "win" : "dim"}` }, h("span", { class: "let" }, LET[i]), h("span", null, o), h("span", { class: "cnt" }, `${cur.counts[i]} voto${cur.counts[i] === 1 ? "" : "s"}`))));
+    } else {
+      const counts = cur.options.map(() => 0);
+      Object.values(cur.eff).forEach(a => { if (a && counts[a.v] != null) counts[a.v]++; });
+      body = h("div", { class: "opts" }, cur.options.map((o, i) => h("div", { class: `opt c${i % 6} ${i === q.answer ? "win" : "dim"}` }, h("span", { class: "let" }, LET[i]), h("span", null, o), h("span", { class: "cnt" }, counts[i] ? `👤 ${counts[i]}` : ""))));
+    }
+    const who = h("div", { class: "who" }, S.players.map(p => {
+      const r = cur.results[p.pid] || { answered: false };
+      const pts = r.pts > 0 ? `+${fmt(r.pts)}` : r.pts < 0 ? fmt(r.pts) : r.answered ? "" : "sem resposta";
+      return h("div", { class: "chip " + (r.ok ? "ok" : "ko") }, av(p, "2.6vw"), ` ${r.ok ? "✓" : "✗"} ${p.name} `, h("small", null, pts, r.dbl ? " 🎲" : "", r.copy ? ` 🐒 copiou ${r.copy}` : (r.ms != null ? ` · ${(r.ms / 1000).toFixed(1).replace(".", ",")}s` : "")));
+    }));
+    app.replaceChildren(h("div", { class: "screen" },
+      qHeader(q),
+      h("div", { class: "qtext", style: "font-size:2.8vw" }, q.q),
+      q.image ? h("div", { class: "media", style: "height:25vh;width:44vw" }, h("img", { src: imgSrc(q.image), alt: "", style: "object-fit:contain" })) : null,
+      body,
+      q.note ? h("div", { class: "note" }, q.note) : null,
+      who));
+  }
+
+  // ---------- ranking ----------
+  const SHAME = ["Lanterna vermelha 🚨", "Hoje lava a loiça 🧽", "Até o cão fazia melhor 🐶", "Alguém que lhe explique as regras 🐌", "Prémio de participação 🥔", "Come as rabanadas de ontem 🍞", "Já pediu ajuda ao Pai Natal 🎅", "Está só a aquecer… há uma hora 🥶"];
+  function podiumEl(final) {
+    const o = S.players.slice().sort((a, b) => b.score - a.score);
+    const gains = !final && S.last ? S.last.gains : {}, before = !final && S.last ? S.last.ranks : {};
+    const extra = p => {
+      const g = gains[p.pid] || 0, d = (before[p.pid] || rankOf(p)) - rankOf(p);
+      return h("div", { class: "gain" }, g ? h("span", { class: g > 0 ? "up" : "down" }, (g > 0 ? "+" : "") + fmt(g)) : null, d ? h("span", { class: d > 0 ? "up" : "down" }, d > 0 ? ` ▲${d}` : ` ▼${-d}`) : null);
+    };
+    // o último só é humilhado se estiver mesmo sozinho em último
+    const last = o.length > 1 ? o[o.length - 1] : null;
+    const shamed = last && o.length > 2 && last.score < o[o.length - 2].score ? last : null;
+    const stand = o.filter(p => p !== shamed);
+    const top = stand.slice(0, 3), rest = stand.slice(3);
+    const hgt = ["30vh", "19vh", "11vh"], size = ["13vw", "9.5vw", "7.5vw"];
+    return h("div", { class: "rankwrap" },
+      h("div", { class: "podium" }, [1, 0, 2].filter(i => top[i]).map(i => h("div", { class: `pod p${i + 1}` },
+        i === 0 ? h("div", { class: "crown" }, "👑") : null, av(top[i], size[i]), h("div", { class: "nm" }, top[i].name), extra(top[i]),
+        h("div", { class: "blk", style: `height:${hgt[i]}` }, h("div", null, rankOf(top[i]) + "º"), h("small", null, fmt(top[i].score) + " pts"))))),
+      rest.length || shamed ? h("div", { class: "losers" },
+        rest.map(p => h("div", { class: "mid" }, av(p, "6vw"), h("div", null, `${rankOf(p)}º ${p.name}`), h("small", null, fmt(p.score) + " pts"), extra(p))),
+        shamed ? h("div", { class: "shame" }, h("div", { class: "clown" }, "🤡"), av(shamed, "6vw"), h("div", null, `${rankOf(shamed)}º ${shamed.name}`), h("small", null, fmt(shamed.score) + " pts"), extra(shamed),
+          h("div", { class: "sign" }, final ? "Vai lavar a loiça toda! 🧽" : SHAME[S.step % SHAME.length])) : null) : null);
+  }
+
+  function renderRank(st) {
+    const nx = S.steps[S.step + 1];
+    app.replaceChildren(h("div", { class: "screen rank" },
+      h("div", { class: "round-num" }, st.end ? `Fim da ronda ${st.ri + 1}` : S.quiz.rounds[st.ri].name),
+      h("h2", { class: "ranktitle" }, "Classificação"),
+      podiumEl(false),
+      st.end && nx && nx.kind === "round" ? h("div", { class: "sub" }, `A seguir: ${S.quiz.rounds[nx.ri].name}`) : null));
+  }
+
+  function renderMime() {
+    const m = S.mime, a = P(m.mimer), b = P(m.guesser), key = m.key;
+    const who = h("div", { class: "duo" },
+      h("div", null, av(a, "15vw"), h("h2", null, a.name), h("div", { class: "sub" }, "faz a mímica 🤐")),
+      h("div", { class: "vs" }, "🎭"),
+      h("div", null, av(b, "15vw"), h("h2", null, b.name), h("div", { class: "sub" }, "adivinha 🤔")));
+    let foot;
+    if (m.phase === "intro") foot = [h("div", { class: "round-desc" }, `${a.name}, a palavra está no teu telemóvel. Sem falar e sem mostrar!`), h("div", { class: "sub" }, `${m.time} segundos · ${m.pts} pontos para cada um. Seguinte = começar`)];
+    else if (m.phase === "run") {
+      const num = h("div", { class: "bignum" }, m.time);
+      foot = [num, judge()];
+      let last = null;
+      tick = setInterval(() => {
+        const left = Math.max(0, m.time - (Date.now() - m.startedAt) / 1000), sec = Math.ceil(left);
+        num.textContent = sec;
+        if (sec !== last && sec <= 5 && sec > 0) beep(440, .08, "square", .06);
+        last = sec;
+        if (left <= 0) { clearInterval(tick); beep(220, .5, "sawtooth", .1); if (S.mime && S.mime.key === key && S.mime.phase === "run") mimePhase("judge"); }
+      }, 100);
+    } else if (m.phase === "judge") foot = [h("h2", null, "⏰ Tempo! Adivinhou?"), judge()];
+    else foot = [h("h1", null, m.ok ? `🎉 +${m.pts} para cada um!` : "😬 Nada feito!"), h("h2", null, `A palavra era: ${m.word}`)];
+    function judge() {
+      return h("div", null, h("button", { class: "btn", onclick: e => { e.currentTarget.blur(); finishMime(true); } }, "✅ Adivinhou"), h("button", { class: "btn alt", onclick: e => { e.currentTarget.blur(); finishMime(false); } }, "❌ Falhou"));
+    }
+    app.replaceChildren(h("div", { class: "screen" }, h("div", { class: "round-num" }, "Mímica"), who, ...foot));
+  }
+
+  function renderFinal() {
+    const best = Math.max(...S.players.map(p => p.score)), win = S.players.filter(p => p.score === best);
+    nextBtn.classList.add("hidden");
+    app.replaceChildren(h("div", { class: "screen rank" },
+      h("h1", { class: "ranktitle" }, "🏆 " + win.map(p => p.name).join(" & ") + " 🏆"),
+      podiumEl(true),
+      h("button", { class: "btn alt newgame", onclick: () => { if (confirm("Apagar este jogo e voltar ao início?")) { localStorage.removeItem(LS_KEY); location.reload(); } } }, "Novo jogo")));
+  }
+
+  // arranque
+  renderSetup();
+})();

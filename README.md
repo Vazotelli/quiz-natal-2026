@@ -1,0 +1,9 @@
+# Quiz de Natal
+
+Quiz para jogar em família: a TV mostra tudo, cada pessoa responde no telemóvel (lê o QR code, sem instalar nada).
+
+- `index.html`: ecrã da TV (abre no portátil ligado à TV)
+- `play.html`: ecrã do telemóvel (abre pelo QR code)
+- As perguntas e as fotos **não estão neste repositório**: carregam-se no ecrã da TV a partir de ficheiros locais.
+
+Teclas na TV: Espaço / → = seguinte · M = som · F = ecrã inteiro.

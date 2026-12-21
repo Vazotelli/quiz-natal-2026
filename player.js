@@ -1,0 +1,183 @@
+/* Quiz de Natal: ecrã do telemóvel (jogador). */
+(() => {
+  "use strict";
+  const app = document.getElementById("app");
+  const room = new URLSearchParams(location.search).get("r");
+  const LS = "quizNatal.player.v1";
+  let me = JSON.parse(localStorage.getItem(LS) || "null");
+  if (!me || !me.pid) { me = { pid: "p" + Math.random().toString(36).slice(2) + Date.now().toString(36), name: "" }; }
+  const saveMe = () => localStorage.setItem(LS, JSON.stringify(me));
+  let roster = [], openQ = null;
+  let peer = null, conn = null, timerInt = null, retry = null;
+
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    if (attrs) for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === "class") el.className = v;
+      else if (k === "style") el.style.cssText = v;
+      else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v);
+    }
+    for (const k of kids.flat()) { if (k == null || k === false) continue; el.append(k instanceof Node ? k : document.createTextNode(String(k))); }
+    return el;
+  }
+  const LET = "ABCDEF";
+  const buzz = ms => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} };
+
+  (function snow() {
+    const s = document.getElementById("snow");
+    for (let i = 0; i < 20; i++) s.append(h("div", { class: "flake", style: `left:${Math.random() * 100}vw;font-size:${8 + Math.random() * 14}px;animation-duration:${8 + Math.random() * 12}s;animation-delay:${-Math.random() * 20}s` }, "❄"));
+  })();
+
+  function show(...kids) {
+    clearInterval(timerInt);
+    app.replaceChildren(h("div", { class: "pbar" }, h("span", { class: "me" }, me.photo ? h("img", { class: "av", src: me.photo, alt: "" }) : "🎅", " " + (me.name || ""))), h("div", { class: "m" }, ...kids));
+  }
+
+  if (!room) { show(h("h1", null, "🎄"), h("div", { class: "txt" }, "Lê o QR code que está na TV para entrar no jogo.")); return; }
+
+  // recorta a selfie ao centro e reduz para ~240px, para viajar depressa até à TV
+  async function shrink(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const im = new Image(); im.src = url; await im.decode();
+      const k = Math.min(im.naturalWidth, im.naturalHeight), c = document.createElement("canvas");
+      c.width = c.height = 240;
+      c.getContext("2d").drawImage(im, (im.naturalWidth - k) / 2, (im.naturalHeight - k) / 2, k, k, 0, 0, 240, 240);
+      return c.toDataURL("image/jpeg", .8);
+    } finally { URL.revokeObjectURL(url); }
+  }
+  function askName() {
+    let noPhoto = false;
+    const cam = h("input", { type: "file", accept: "image/*", capture: "user", class: "hidden" });
+    const pic = h("button", { class: "selfie", onclick: () => cam.click() });
+    const drawPic = () => pic.replaceChildren(me.photo ? h("img", { src: me.photo, alt: "A tua foto" }) : h("span", null, "📸", h("small", null, "Tirar selfie")));
+    const msg = h("div", { class: "small" });
+    const skip = h("button", { class: "link hidden", onclick: () => { noPhoto = true; go(); } }, "Entrar sem foto");
+    cam.onchange = async () => {
+      if (!cam.files[0]) return;
+      try { me.photo = await shrink(cam.files[0]); msg.textContent = "Toca na foto para repetir."; } catch (e) { msg.textContent = "Não consegui ler essa foto. Tenta outra vez."; skip.classList.remove("hidden"); }
+      drawPic();
+    };
+    const inp = h("input", { maxlength: "16", placeholder: "A tua alcunha", value: me.name || "" });
+    const go = () => {
+      const n = inp.value.trim();
+      if (!me.photo && !noPhoto) { msg.textContent = "Falta a selfie! 📸"; skip.classList.remove("hidden"); return; }
+      if (!n) { msg.textContent = "Falta a alcunha!"; return inp.focus(); }
+      me.name = n; me.room = room; saveMe(); connect();
+    };
+    inp.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+    drawPic();
+    show(h("h1", null, "🎄 Quiz de Natal"), pic, cam, inp, msg, h("button", { class: "btn", onclick: go }, "Entrar"), skip);
+  }
+
+  function connecting(txt) { show(h("div", { class: "big" }, "⏳"), h("div", { class: "txt" }, txt || "A ligar à TV…")); }
+
+  function connect() {
+    connecting();
+    if (!peer || peer.destroyed) {
+      peer = new Peer({ debug: 1 });
+      peer.on("open", openConn);
+      peer.on("disconnected", () => { try { peer.reconnect(); } catch (e) {} });
+      peer.on("error", e => { console.warn(e.type, e); if (e.type === "peer-unavailable") scheduleRetry("A TV ainda não está pronta. A tentar outra vez…"); else if (e.type === "network" || e.type === "server-error") scheduleRetry("Sem ligação. A tentar outra vez…"); });
+    } else if (peer.open) openConn();
+  }
+  function scheduleRetry(msg) {
+    connecting(msg);
+    clearTimeout(retry);
+    retry = setTimeout(() => { if (peer && peer.open) openConn(); else { try { peer.destroy(); } catch (e) {} peer = null; connect(); } }, 2500);
+  }
+  function openConn() {
+    try { conn && conn.close(); } catch (e) {}
+    conn = peer.connect(room, { reliable: true });
+    const c = conn;
+    c.on("open", () => c.send({ t: "join", name: me.name, pid: me.pid, photo: me.photo || null }));
+    c.on("data", onMsg);
+    c.on("close", () => { if (c === conn) { scheduleRetry("Ligação perdida. A voltar a ligar…"); } });
+    c.on("error", () => { if (c === conn) scheduleRetry("Ligação perdida. A voltar a ligar…"); });
+  }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && me.room === room && me.name && (!conn || !conn.open)) connect(); });
+
+  function send(m) { if (conn && conn.open) conn.send(m); }
+
+  function onMsg(d) {
+    if (!d || typeof d !== "object") return;
+    switch (d.t) {
+      case "welcome": me.name = d.name; saveMe(); show(h("div", { class: "big" }, "✅ Entraste!"), h("div", { class: "txt" }, "Olha para a TV. O jogo começa já.")); break;
+      case "roster": roster = Array.isArray(d.players) ? d.players : []; break;
+      case "mime": mime(d); break;
+      case "lobby": show(h("div", { class: "big" }, "✅ Entraste!"), h("div", { class: "txt" }, "À espera que o jogo comece…")); break;
+      case "wait":
+        if (d.alarm) buzz([200, 100, 200, 100, 500]);
+        show(h("div", { class: "res" }, d.end ? "🏆" : d.alarm ? "🚨" : "📺"), h("div", { class: "big" }, "Olha para a TV!"), d.end ? h("div", { class: "txt" }, "Feliz Natal! 🎄") : null);
+        break;
+      case "question": if (openQ !== d.qid) buzz(80); openQ = d.qid; question(d); break;
+      case "got": show(h("div", { class: "big" }, d.copy ? "🐒 Copiaste " + d.copy : "🤞 Resposta enviada"), h("div", { class: "small" }, "À espera dos outros…")); break;
+    }
+  }
+
+  // ---------- ajudas ----------
+  function helps(d) {
+    const u = d.used || {}, ask = (kind, target) => { send({ t: "help", qid: d.qid, kind, target }); buzz(40); };
+    const b = (kind, icon, label, ok, fn) => h("button", { class: "help", disabled: u[kind] || !ok ? "" : null, onclick: fn }, icon, h("small", null, u[kind] ? "Já usaste" : label));
+    const box = h("div", { class: "helps" });
+    const main = () => box.replaceChildren(...[
+      b("fifty", "✂️", "50/50", d.kind === "mc", () => ask("fifty")),
+      b("copy", "🐒", "Copiar", roster.length > 0, pick),
+      d.dblOn ? b("double", "🎲", "Dobro ou lixo-me", d.kind !== "vote", () => ask("double")) : null].filter(Boolean));
+    const pick = () => box.replaceChildren(h("div", { class: "small full" }, "Ficas com a resposta de quem?"),
+      ...roster.map(p => h("button", { class: "help", onclick: () => ask("copy", p.id) }, p.photo ? h("img", { class: "av", src: p.photo, alt: "" }) : "🎅", h("small", null, p.name))),
+      h("button", { class: "help", onclick: main }, "↩️", h("small", null, "Voltar")));
+    main();
+    return box;
+  }
+
+  // a mímica é gerida na TV; o telemóvel só mostra a palavra a quem a vai fazer
+  function mime(d) {
+    if (d.role === "mimer" && d.phase !== "done") {
+      if (d.phase === "intro") buzz(60);
+      return show(h("div", { class: "txt" }, `🤫 Só tu vês isto. Faz a mímica para ${d.guesser}:`), h("div", { class: "word" }, d.word), h("div", { class: "small" }, "Sem falar e sem mostrar o telemóvel!"));
+    }
+    show(h("div", { class: "res" }, "📺"), h("div", { class: "big" }, "Olha para a TV!"));
+  }
+
+  function timerBar(leftMs) {
+    const total = Math.max(leftMs, 1), end = Date.now() + leftMs;
+    const fill = h("div", { style: "width:100%" });
+    setTimeout(() => {
+      timerInt = setInterval(() => { const l = Math.max(0, end - Date.now()); fill.style.width = (l / total * 100) + "%"; if (!l) clearInterval(timerInt); }, 100);
+    }, 0);
+    return h("div", { class: "mbar" }, fill);
+  }
+
+  function question(d) {
+    const head = [d.dbl ? h("div", { class: "small", style: "color:var(--gold);font-weight:700" }, "🎲 Dobro ou lixo-me ativado!") : null, d.mult > 1 ? h("div", { class: "small", style: "color:var(--gold);font-weight:700" }, `Pontos ×${d.mult}`) : null, h("div", { class: "mq" }, d.q)];
+    if (d.kind === "order") return orderQ(d, head);
+    show(...head, h("div", { class: "mopts" }, d.options.map((o, i) => h("button", { class: `mopt c${i % 6}`, disabled: (d.hide || []).includes(i) ? "" : null, onclick: () => { send({ t: "answer", qid: d.qid, value: i }); buzz(30); } }, h("span", { class: "let" }, LET[i]), h("span", null, o)))));
+    app.querySelector(".m").append(timerBar(d.leftMs), helps(d));
+  }
+
+  function orderQ(d, head) {
+    const picked = [];
+    const list = h("div", { class: "mopts" });
+    const status = h("div", { class: "small" }, "Toca pela ordem certa (1º primeiro).");
+    const ok = h("button", { class: "btn hidden", onclick: () => send({ t: "answer", qid: d.qid, value: picked.slice() }) }, "Confirmar");
+    const reset = h("button", { class: "btn alt hidden", onclick: () => { picked.length = 0; draw(); } }, "Recomeçar");
+    function draw() {
+      list.replaceChildren(...d.options.map((o, i) => {
+        const pos = picked.indexOf(i);
+        return h("button", { class: `mopt c${i % 6} ${pos >= 0 ? "picked" : ""}`, onclick: () => { if (pos < 0) { picked.push(i); buzz(20); draw(); } } }, h("span", { class: "let" }, pos >= 0 ? pos + 1 + "º" : "•"), h("span", null, o));
+      }));
+      ok.classList.toggle("hidden", picked.length !== d.options.length);
+      reset.classList.toggle("hidden", !picked.length);
+      status.textContent = picked.length ? picked.map((i, k) => `${k + 1}º ${d.options[i]}`).join("  ·  ") : "Toca pela ordem certa (1º primeiro).";
+    }
+    draw();
+    show(...head, status, list, ok, reset);
+    app.querySelector(".m").append(timerBar(d.leftMs), helps(d));
+  }
+
+  // quem já entrou nesta sala volta direto; numa sala nova pede-se selfie e alcunha
+  if (me.name && me.room === room) connect(); else askName();
+})();

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#0b3d2e">
+<title>Quiz de Natal</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  body{overflow:auto}
+  .m{min-height:100vh;display:flex;flex-direction:column;align-items:stretch;justify-content:center;padding:5vw;gap:3vw;text-align:center;position:relative;z-index:1}
+  .m h1{font-size:9vw}
+  .m .big{font-size:7vw;font-weight:800}
+  .m .txt{font-size:5vw}
+  .m .small{font-size:3.8vw;opacity:.8}
+  .m input{font:inherit;font-size:6vw;padding:.5em;border-radius:14px;border:0;text-align:center;width:100%}
+  .m .btn{font-size:6vw;padding:.6em;width:100%;margin:0}
+  .pbar{position:sticky;top:0;display:flex;justify-content:space-between;font-size:4vw;padding:2vw 1vw;opacity:.85}
+  .mopts{display:flex;flex-direction:column;gap:3vw}
+  .mopt{display:flex;align-items:center;gap:3vw;padding:4.5vw;border-radius:16px;font-size:5.2vw;font-weight:700;color:#fff;text-align:left;width:100%}
+  .mopt .let{background:rgba(0,0,0,.25);border-radius:10px;min-width:9vw;text-align:center;padding:.1em .3em}
+  .mopt.c0{background:var(--optA)}.mopt.c1{background:var(--optB)}.mopt.c2{background:var(--optC)}.mopt.c3{background:var(--optD)}.mopt.c4{background:#8e44ad}.mopt.c5{background:#e67e22}
+  .mopt.picked{opacity:.35}
+  .mq{font-size:5vw;font-weight:600}
+  .res{font-size:22vw}
+  .mbar{height:2vw;background:rgba(255,255,255,.2);border-radius:99px;overflow:hidden}
+  .mbar>div{height:100%;background:var(--gold);transition:width .1s linear}
+  .me{display:flex;align-items:center;gap:2vw}
+  .pbar .av{width:9vw;height:9vw;border-width:2px}
+  .selfie{align-self:center;width:46vw;height:46vw;border-radius:50%;overflow:hidden;padding:0;background:rgba(255,255,255,.12);border:1vw dashed var(--gold);color:var(--cream);font-size:16vw}
+  .selfie img{width:100%;height:100%;object-fit:cover;display:block}
+  .selfie small{display:block;font-size:4.5vw;font-weight:700}
+  .link{background:none;color:var(--cream);text-decoration:underline;font-size:4vw;opacity:.8}
+  .mopt:disabled{visibility:hidden}
+  .helps{display:flex;flex-wrap:wrap;gap:2.5vw;justify-content:center}
+  .help{flex:1 1 26%;background:rgba(255,255,255,.14);color:var(--cream);font-size:7vw;padding:2vw 1vw;border:1px solid rgba(255,255,255,.3)}
+  .help small{display:block;font-size:3.4vw}
+  .help .av{width:12vw;height:12vw;border-width:2px}
+  .help:disabled{opacity:.3}
+  .full{flex-basis:100%}
+  .word{font-size:12vw;font-weight:800;color:var(--gold);background:rgba(0,0,0,.35);border-radius:16px;padding:4vw 2vw;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<div class="snow" id="snow"></div>
+<div id="app"></div>
+<script src="vendor/peerjs.min.js"></script>
+<script src="player.js"></script>
+</body>
+</html>

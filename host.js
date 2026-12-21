@@ -482,6 +482,8 @@
     if (m) { localStorage.setItem(KEY_LS, m[1]); history.replaceState(null, "", location.pathname + location.search); }
     return localStorage.getItem(KEY_LS);
   }
+  // link com chave aberto num separador que já tinha a página: recarrega para a usar
+  addEventListener("hashchange", () => { if (location.hash.startsWith("#k=")) location.reload(); });
   async function siteQuiz(key) {
     const r = await fetch("quiz.enc", { cache: "no-cache" });
     if (!r.ok) throw new Error("quiz.enc " + r.status);

@@ -78,7 +78,7 @@
     for (const [k, v] of Object.entries(own)) if (/^data:image\//.test(v)) images[k] = images[k] || v;
     try { localStorage.setItem(IMG_KEY, JSON.stringify(own)); } catch (e) { localStorage.removeItem(IMG_KEY); }
   }
-  const missingImages = quiz => [...new Set(quiz.rounds.flatMap(r => (r.questions || []).map(q => q.image)).filter(n => n && !n.startsWith("demo:") && !images[n] && !/^https?:/.test(n)))];
+  const missingImages = quiz => [...new Set(quiz.rounds.flatMap(r => (r.questions || []).flatMap(q => [q.image, q.imageReveal])).filter(n => n && !n.startsWith("demo:") && !images[n] && !/^https?:/.test(n)))];
 
   function save() {
     if (!S) return;
@@ -681,7 +681,7 @@
     app.replaceChildren(h("div", { class: "screen" },
       qHeader(q),
       h("div", { class: "qtext", style: "font-size:2.8vw" }, q.q),
-      q.image ? h("div", { class: "media clear", style: "height:30vh;width:60vw" }, h("img", { src: imgSrc(q.image), alt: "", style: "object-fit:contain" })) : null,
+      q.image ? h("div", { class: "media clear", style: "height:30vh;width:60vw" }, h("img", { src: imgSrc(q.imageReveal || q.image), alt: "", style: "object-fit:contain" })) : null,
       body,
       q.note ? h("div", { class: "note" }, q.note) : null,
       who));

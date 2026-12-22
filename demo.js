@@ -1,7 +1,7 @@
 // Quiz de demonstração: serve para testar todos os tipos de pergunta.
 // O quiz verdadeiro é carregado a partir de um ficheiro .json no ecrã inicial.
 window.DEMO_QUIZ = {
-  title: "Quiz de Natal (demo)",
+  title: "Quiz de Natal (ensaio)",
   time: 30,        // segundos por pergunta
   bonusTime: 15,   // responder dentro deste tempo dá bónus
   points: 1,       // pontos por resposta certa
@@ -11,7 +11,7 @@ window.DEMO_QUIZ = {
       name: "Quem conhece quem?",
       description: "Perguntas sobre a família. Quem conhece melhor quem?",
       questions: [
-        { type: "mc", about: "Pai", q: "Em que país fica a Lapónia?", options: ["Noruega", "Finlândia", "Islândia", "Canadá"], answer: 1 },
+        { type: "mc", q: "Em que país fica a Lapónia?", options: ["Noruega", "Finlândia", "Islândia", "Canadá"], answer: 1 },
         { type: "mc", q: "Duas verdades e uma mentira: qual é a MENTIRA?", options: ["O Pai Natal tem 9 renas", "O bacalhau é norueguês", "O peru vem do Peru"], answer: 2, note: "O peru é originário da América do Norte." }
       ]
     },

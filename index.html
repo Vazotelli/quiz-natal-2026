@@ -3,19 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#8f0d22">
 <title>Quiz de Natal · TV</title>
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="preload" href="fonts/shrikhand.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css?v=9">
 </head>
-<body>
+<body data-mood="vermelho" data-luz="calma">
 <div class="snow" id="snow"></div>
 <div id="app"></div>
-<button class="btn alt next hidden" id="nextBtn">Seguinte ▶</button>
-<div class="hint hidden" id="hint">Espaço / → = seguinte · M = som · F = ecrã inteiro</div>
+<div class="band"></div>
+<button class="snd" id="sndBtn"></button>
+<button class="btn alt next hidden" id="nextBtn">Seguinte</button>
+<div class="hint hidden" id="hint">Espaço ou seta: seguinte · M: som · F: ecrã inteiro</div>
 
 <script src="vendor/peerjs.min.js"></script>
 <script src="vendor/qrcode.js"></script>
-<script src="demo.js?v=5"></script>
-<script src="howto.js?v=5"></script>
-<script src="host.js?v=5"></script>
+<script src="art.js?v=9"></script>
+<script src="music.js?v=9"></script>
+<script src="demo.js?v=9"></script>
+<script src="howto.js?v=9"></script>
+<script src="host.js?v=9"></script>
 </body>
 </html>

@@ -29,40 +29,15 @@
   const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
   const rid = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => "abcdefghjkmnpqrstuvwxyz23456789"[b % 31]).join("");
 
-  // snow
-  (function snow() {
-    const s = document.getElementById("snow");
-    for (let i = 0; i < 40; i++) {
-      const f = h("div", { class: "flake", style: `left:${Math.random() * 100}vw;font-size:${8 + Math.random() * 18}px;animation-duration:${8 + Math.random() * 12}s;animation-delay:${-Math.random() * 20}s` }, "❄");
-      s.append(f);
-    }
-  })();
+  const { ic } = ART;
+  ART.dress(34);
 
   // ---------- som ----------
-  let muted = false, actx = null;
-  function beep(freq, dur = 0.12, type = "sine", vol = 0.15) {
-    if (muted) return;
-    try {
-      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
-      const o = actx.createOscillator(), g = actx.createGain();
-      o.type = type; o.frequency.value = freq; g.gain.value = vol;
-      o.connect(g); g.connect(actx.destination);
-      g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + dur);
-      o.start(); o.stop(actx.currentTime + dur);
-    } catch (e) {}
-  }
-  const jingle = () => [659, 659, 659, 0, 659, 659, 659, 0, 659, 784, 523, 587, 659].forEach((f, i) => f && setTimeout(() => beep(f, 0.18, "triangle"), i * 150));
-  const ding = () => { beep(880, 0.25, "triangle"); setTimeout(() => beep(1320, 0.35, "triangle"), 120); };
+  const beep = () => MUSICA.fx("respondeu");
+  const ding = () => MUSICA.fx("tcharam");
 
-  // rufar de tambores a acelerar e fanfarra na revelação
   const UNLOCK_MS = 7000;
-  let unlockAt = 0, fan = [];
-  function clearFanfare() { fan.forEach(clearTimeout); fan = []; }
-  function fanfare() {
-    clearFanfare();
-    for (let t = 400, gap = 260; t < 6000; t += gap, gap = Math.max(55, gap * .94)) fan.push(setTimeout(() => beep(85, .09, "triangle", .3), t));
-    [523, 659, 784, 1047, 784, 1047].forEach((f, i) => fan.push(setTimeout(() => beep(f, i > 4 ? .8 : .2, "sawtooth", .1), 6100 + i * 130)));
-  }
+  let unlockAt = 0;
 
   // ---------- estado ----------
   let S = null;          // estado persistente
@@ -178,7 +153,7 @@
       const pid = String(d.pid || "").slice(0, 40);
       if (!pid) return;
       let p = S.players.find(p => p.pid === pid);
-      if (!p) { p = { pid, id: rid(6), name, score: 0, used: {} }; S.players.push(p); beep(1046, .15, "triangle"); }
+      if (!p) { p = { pid, id: rid(6), name, score: 0, used: {} }; S.players.push(p); MUSICA.fx("entrou"); }
       else p.name = name;
       if (typeof d.photo === "string" && d.photo.length < 150000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(d.photo)) p.photo = d.photo;
       const before = conns[pid];
@@ -215,7 +190,7 @@
     cur.answers[p.pid] = a;
     save();
     send(p.pid, { t: "got", copy: a.copy ? S.players.find(o => o.pid === a.copy).name : null });
-    beep(660, .06, "square", .05);
+    beep();
     updateAnswered();
     if (S.players.filter(p => p.connected).every(p => cur.answers[p.pid])) closeQuestion();
   }
@@ -240,7 +215,7 @@
     } else return;
     p.used[d.kind] = true;
     save();
-    beep(988, .1, "triangle");
+    MUSICA.fx("ajuda");
     send(p.pid, questionMsg(p));
     updateAnswered();
   }
@@ -290,12 +265,13 @@
     if (!cur || cur.type !== "bluff" || cur.phase !== "write" || cur.closed || d.qid !== cur.qid || cur.lies[p.pid]) return;
     const text = String(d.text || "").replace(/\s+/g, " ").trim().slice(0, 60);
     if (!norm(text)) return;
-    if (norm(text) === norm(Q().answer)) return send(p.pid, { t: "nolie", qid: cur.qid, why: "Essa está demasiado perto da verdade! 🤫 Inventa outra." });
+    const lie = norm(text), tru = norm(Q().answer); // apanha também "vassoura" por "vassouras" e "teias" por "teias de aranha"
+    if (lie === tru || (Math.min(lie.length, tru.length) >= 5 && (tru.includes(lie) || lie.includes(tru)))) return send(p.pid, { t: "nolie", qid: cur.qid, why: "Essa está demasiado perto da verdade! Inventa outra." });
     if (Object.values(cur.lies).some(o => norm(o) === norm(text))) return send(p.pid, { t: "nolie", qid: cur.qid, why: "Alguém já inventou essa! Tenta outra." });
     cur.lies[p.pid] = text;
     save();
     send(p.pid, { t: "got", lie: text });
-    beep(660, .06, "square", .05);
+    beep();
     updateAnswered();
     if (S.players.filter(p => p.connected).every(p => cur.lies[p.pid])) startPick();
   }
@@ -402,7 +378,7 @@
     const m = S.mime; if (!m || m.phase === "done" || m.phase === "intro") return;
     m.ok = ok;
     if (ok) [m.mimer, m.guesser].forEach(pid => { P(pid).score += m.pts; S.last.gains[pid] = (S.last.gains[pid] || 0) + m.pts; });
-    if (ok) ding(); else beep(180, .5, "sawtooth", .1);
+    if (ok) ding(); else MUSICA.fx("vergonha");
     mimePhase("done");
   }
 
@@ -413,7 +389,7 @@
       const st = S.steps[S.step];
       if (st.kind === "q" && S.cur && !S.cur.closed) { closeQuestion(); return; }
       if (st.kind === "final") return;
-      if (st.kind === "unlock" && Date.now() - unlockAt < UNLOCK_MS) { unlockAt = 0; clearFanfare(); render(); return; } // 1.º toque salta a animação
+      if (st.kind === "unlock" && Date.now() - unlockAt < UNLOCK_MS) { unlockAt = 0; MUSICA.cutFx(); render(); return; } // 1.º toque salta a animação
       if (st.kind === "mime" && S.mime && S.mime.phase !== "done") {
         if (S.mime.phase === "intro") mimePhase("run");
         else if (S.mime.phase === "run") mimePhase("judge");
@@ -428,10 +404,9 @@
     if (st.kind === "q") startQuestion();
     else if (st.kind === "mime") { if (!startMime(st)) return next(); }
     else if (st.kind === "rank") { /* os telemóveis já mostram o resultado e a posição */ }
-    else if (st.kind === "final") { jingle(); broadcast({ t: "wait", end: true }); }
-    else if (st.kind === "unlock") { unlockAt = Date.now(); broadcast({ t: "wait", alarm: true }); fanfare(); }
+    else if (st.kind === "final") { MUSICA.fx("suspense"); broadcast({ t: "wait", end: true }); }
+    else if (st.kind === "unlock") { unlockAt = Date.now(); broadcast({ t: "wait", alarm: true }); MUSICA.fx("tambores"); }
     else broadcast({ t: "wait" });
-    if (st.kind === "round") jingle();
     save();
     render();
   }
@@ -439,10 +414,14 @@
   document.addEventListener("keydown", e => {
     if (e.target.tagName === "INPUT") return;
     if (e.key === " " || e.key === "ArrowRight" || e.key === "Enter") { e.preventDefault(); next(); }
-    else if (e.key === "m" || e.key === "M") muted = !muted;
+    else if (e.key === "m" || e.key === "M") MUSICA.cycle();
     else if (e.key === "f" || e.key === "F") { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}); }
   });
   nextBtn.onclick = next;
+  const sndBtn = document.getElementById("sndBtn");
+  function drawSnd(l) { sndBtn.replaceChildren(ic({ alto: "som", baixo: "sombaixo", mudo: "semsom" }[l])); sndBtn.title = sndBtn.ariaLabel = { alto: "Som alto", baixo: "Som baixo", mudo: "Sem som" }[l]; }
+  sndBtn.onclick = () => { MUSICA.cycle(); sndBtn.blur(); };
+  MUSICA.onLevel(drawSnd); drawSnd(MUSICA.level);
 
   // ---------- ecrãs ----------
   function playUrl() {
@@ -455,12 +434,33 @@
     return h("img", { src: qr.createDataURL(8, 2), alt: "QR code" });
   }
 
+  // cor de fundo, ritmo das luzes e música de cada momento
+  function ambience() {
+    const st = S && S.step >= 0 ? S.steps[S.step] : null, d = document.body.dataset, cur = S && S.cur;
+    const set = (mood, luz, track, opt) => { d.mood = mood; d.luz = luz; MUSICA.play(track, opt); };
+    if (!S) return set("vermelho", "calma", null);
+    if (!st) return set("vermelho", "calma", "espera");
+    if (st.kind === "howto") return set("verde", "calma", "regras");
+    if (st.kind === "round") return set("vermelho", "festa", "ronda");
+    if (st.kind === "unlock") { const skip = Date.now() - unlockAt >= UNLOCK_MS; return set("palco", "tensa", skip ? "festa" : null); }
+    if (st.kind === "rank") return set("vermelho", "festa", "podio" + S.steps.slice(0, S.step).filter(x => x.kind === "rank").length % 2);
+    if (st.kind === "final") return set("vermelho", "festa", "festa", { delay: 3.3 });
+    if (st.kind === "mime") {
+      const ph = S.mime ? S.mime.phase : "intro";
+      return ph === "run" ? set("palco", "tensa", "corrida", { dur: S.mime.time }) : ph === "judge" ? set("palco", "tensa", null) : set("palco", "calma", ph === "done" ? "podio0" : "manha", ph === "done" ? { delay: 1.6 } : {});
+    }
+    if (cur && cur.closed) return cur.type === "vote" && cur.winners.length === 1 ? set("verde", "tensa", "tensao", { again: true, delay: 1 }) : set("verde", "calma", "resposta", { delay: 1.4 });
+    if (cur && (cur.phase === "write" || cur.type === "vote")) return set("verde", "calma", "manha");
+    set("verde", "tensa", "tensao", { again: true });
+  }
+
   function render(soft) {
     if (soft && S && S.step >= 0) { // alguém entrou ou saiu a meio: não mexer no temporizador nem nas animações
       updateAnswered();
       return;
     }
     clearInterval(tick); tick = null;
+    ambience();
     if (!S) return renderSetup();
     nextBtn.classList.remove("hidden"); hint.classList.remove("hidden");
     if (S.step < 0) return renderLobby();
@@ -541,19 +541,22 @@
       } }, "Continuar jogo"),
       h("button", { class: "btn alt", onclick: () => { localStorage.removeItem(LS_KEY); localStorage.removeItem(IMG_KEY); renderSetup(); } }, "Apagar")) : null;
     app.replaceChildren(h("div", { class: "screen" },
-      h("h1", null, "🎄 Quiz de Natal 🎄"),
+      h("div", { class: "cover" }, ART.santa("fixe"), h("div", null,
+      h("h1", null, "Quiz de Natal"),
       h("div", { class: "card" },
         h("div", { class: "sub" }, key ? "Está tudo pronto. Liga a TV e chama a família!" : "Escolhe o ficheiro quiz.json. As fotos já vêm lá dentro."),
         start,
         h("button", { class: key ? "btn alt" : "btn", onclick: () => file.click() }, key ? "Carregar outro ficheiro" : "Carregar quiz"),
         key ? null : h("button", { class: "btn alt", onclick: () => { newGame(window.DEMO_QUIZ); startPeer(); render(); } }, "Jogo de demonstração"),
+        h("button", { class: "btn ghost", onclick: e => { const k = Object.keys(MUSICA.tracks); trk = (trk + 1) % (k.length + 1); MUSICA.play(k[trk] || null, { again: true, dur: 12 }); e.currentTarget.textContent = k[trk] ? MUSICA.tracks[k[trk]].label : "Testar som"; } }, "Testar som"),
         file, errBox),
-      resume));
+      resume))));
+    let trk = -1;
   }
 
   function renderLobby() {
     const online = peer && peer.open;
-    app.replaceChildren(h("div", { class: "screen" },
+    app.replaceChildren(h("div", { class: "screen lob" }, ART.santa("fixe"),
       h("h1", null, S.quiz.title || "Quiz de Natal"),
       h("div", { class: "lobby" },
         h("div", null,
@@ -561,7 +564,7 @@
           h("div", { class: "code" }, online ? playUrl().replace(/^https?:\/\//, "") : "")),
         h("div", null,
           h("h2", null, "Aponta a câmara, tira uma selfie e escolhe a tua alcunha"),
-          h("div", { class: "players" }, S.players.length ? S.players.map(p => h("div", { class: "lobbyp" + (p.connected ? "" : " off") }, av(p, "9vw"), h("div", null, p.name))) : h("div", { class: "sub" }, "À espera de jogadores…")),
+          h("div", { class: "players" }, S.players.length ? S.players.map(p => h("div", { class: "lobbyp" + (p.connected ? "" : " off") }, av(p, "9vw", "hat"), h("div", null, p.name))) : h("div", { class: "sub" }, "À espera de jogadores…")),
           h("div", { class: "sub", style: "margin-top:3vh" }, "Quando estiverem todos, carrega em Seguinte.")))));
   }
 
@@ -578,35 +581,38 @@
 
   function renderUnlock() {
     const skip = Date.now() - unlockAt >= UNLOCK_MS;
+    if (!skip) tick = setTimeout(() => MUSICA.play("festa"), UNLOCK_MS + 600 - (Date.now() - unlockAt));
     app.replaceChildren(h("div", { class: "screen unlock" + (skip ? " done" : "") },
       h("div", { class: "beams" }),
-      h("div", { class: "news" }, h("div", { class: "alarm" }, "🚨 ATENÇÃO 🚨"), h("div", null, "Interrompemos este quiz para uma notícia de última hora…")),
-      h("div", { class: "gift" }, "🎁"),
+      h("div", { class: "news" }, h("div", { class: "alarm" }, ic("sino"), " Atenção! ", ic("sino")), h("div", null, "Interrompemos este quiz para uma notícia de última hora…")),
+      h("div", { class: "gift" }, ic("presente")),
       h("div", { class: "flash" }),
       h("div", { class: "reveal" },
         h("div", { class: "sub" }, "Nova ajuda desbloqueada!"),
-        h("h1", null, "🎲 Dobro ou lixo-me 🎲"),
+        h("h1", null, "Dobro ou lixo-me"),
         h("div", { class: "deal" },
-          h("div", { class: "good" }, h("div", { class: "ico" }, "🤑"), h("b", null, "Acertas"), h("div", null, "Pontos a DOBRAR")),
+          h("div", { class: "good" }, ic("dado", "ico"), h("b", null, "Acertas"), h("div", null, "Pontos a DOBRAR")),
           h("div", { class: "or" }, "ou"),
-          h("div", { class: "badd" }, h("div", { class: "ico" }, "🗑️"), h("b", null, "Falhas"), h("div", null, "Lixaste-te: perdes pontos"))),
+          h("div", { class: "badd" }, ic("lixo", "ico"), h("b", null, "Falhas"), h("div", null, "Lixaste-te: perdes pontos"))),
         h("div", { class: "sub" }, "Só podes usar uma vez. Faltam 5 perguntas. Ativa no telemóvel ANTES de responder!")),
-      h("div", { class: "conf" }, Array.from({ length: 60 }, (_, i) => h("i", { style: `left:${Math.random() * 100}%;background:${["#f5c542", "#d7263d", "#7ff0de", "#fff", "#2e86de"][i % 5]};animation-delay:${(skip ? 0 : 6) + Math.random() * 2}s` })))));
+      h("div", { class: "conf" }, Array.from({ length: 60 }, (_, i) => h("i", { style: `left:${Math.random() * 100}%;background:${["#f6b93b", "#ff8a7a", "#9be07a", "#fff3dc", "#bfe3e6"][i % 5]};animation-delay:${(skip ? 0 : 6) + Math.random() * 2}s` })))));
   }
 
   function renderRound(st) {
     const r = S.quiz.rounds[st.ri];
-    app.replaceChildren(h("div", { class: "screen" },
-      h("div", { class: "round-num" }, `Ronda ${st.ri + 1} de ${S.quiz.rounds.length}`),
-      h("h1", null, r.name),
+    const t0 = ((r.questions || [])[0] || {}).type || "mc", k = r.type === "mime" ? ["mascara", "susto"] : r.multiplier > 1 ? ["taca", "festa"] : { vote: ["micro", "fixe"], zoom: ["camera", "susto"], order: ["ampulheta", "fixe"], bluff: ["mentira", "chiu"] }[t0] || ["presente", st.ri % 2 ? "fixe" : "festa"];
+    app.replaceChildren(h("div", { class: "screen round" }, ART.santa(k[1]), h("div", { class: "rtxt" },
+      h("div", { class: "round-num" }, ic(k[0]), h("span", null, `Ronda ${st.ri + 1} de ${S.quiz.rounds.length}`)),
+      h("h1", { class: r.name.length > 22 ? "long" : "" }, r.name),
       r.description ? h("div", { class: "round-desc" }, r.description) : null,
-      r.multiplier > 1 ? h("h2", { style: "color:var(--gold)" }, `Pontos a ×${r.multiplier}!`) : null));
+      r.multiplier > 1 ? h("h2", { style: "color:var(--gold)" }, `Pontos a ×${r.multiplier}!`) : null)));
   }
 
   // avatar: selfie ou, se não houver, a inicial
-  function av(p, size) {
-    return p.photo ? h("img", { class: "av", src: p.photo, alt: "", style: `width:${size};height:${size}` })
+  function av(p, size, top) {
+    const pic = p.photo ? h("img", { class: "av", src: p.photo, alt: "", style: `width:${size};height:${size}` })
       : h("div", { class: "av ini", style: `width:${size};height:${size};font-size:calc(${size} * .5)` }, p.name.slice(0, 1).toUpperCase());
+    return top ? h("span", { class: "avw t-" + top, style: `--s:${size}` }, pic, top === "hat" ? ART.hat() : top === "rena" ? [ART.antlers(), h("i", { class: "nose" })] : null) : pic;
   }
 
   function imgSrc(name) { return (window.DEMO_IMAGES || {})[name] || images[name] || name; }
@@ -629,7 +635,7 @@
     const C = 2 * Math.PI * 45;
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 100 100");
-    svg.innerHTML = `<circle cx="50" cy="50" r="45" fill="rgba(0,0,0,.3)" stroke="rgba(255,255,255,.15)" stroke-width="8"/><circle class="ring" cx="50" cy="50" r="45" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="0"/>`;
+    svg.innerHTML = `<circle cx="50" cy="50" r="45" fill="#fff3dc" stroke="rgba(0,0,0,.35)" stroke-width="8"/><circle class="ring" cx="50" cy="50" r="45" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="0"/>`;
     const num = h("div", { class: "num" }, total);
     const timer = h("div", { class: "timer" + (cur.type === "bluff" ? "" : " bonus") }, svg, num);
     const answered = h("div", { class: "answered", id: "answered" });
@@ -637,11 +643,11 @@
     if (q.image) {
       zimg = h("img", { src: imgSrc(q.image), alt: "", style: cur.type === "zoom" ? "" : "object-fit:contain" });
       media = h("div", { class: "media" + (cur.type === "zoom" ? "" : " clear") }, zimg);
-      zimg.onerror = () => { media.replaceChildren(h("div", { class: "nophoto" }, "📷 Falta a foto")); };
+      zimg.onerror = () => { media.replaceChildren(h("div", { class: "nophoto" }, ic("camera"), " Falta a foto")); };
     }
     let body;
-    if (cur.phase === "write") body = h("div", { class: "invent" }, h("div", { class: "ico" }, "🤥"), h("div", null, "Inventa no telemóvel uma resposta FALSA que pareça verdadeira."), h("small", null, "1 ponto por cada pessoa que enganares. Depois, 1 ponto se descobrires a verdade."));
-    else if (cur.type === "order") body = h("div", { class: "orderlist" }, cur.options.map((o, i) => h("div", { class: `opt c${i % 6}` }, h("span", { class: "let" }, "•"), h("span", null, o))));
+    if (cur.phase === "write") body = h("div", { class: "invent" }, ic("mentira", "ico"), h("div", null, "Inventa no telemóvel uma resposta FALSA que pareça verdadeira."), h("small", null, "1 ponto por cada pessoa que enganares. Depois, 1 ponto se descobrires a verdade."));
+    else if (cur.type === "order") body = h("div", { class: "orderlist" }, cur.options.map((o, i) => h("div", { class: `opt c${i % 6}` }, h("span", { class: "let" }, "?"), h("span", null, o))));
     else body = optGrid(cur.options);
     app.replaceChildren(h("div", { class: "screen" },
       qHeader(q),
@@ -667,7 +673,9 @@
       num.textContent = sec;
       ringEl.setAttribute("stroke-dashoffset", String(C * (1 - left / total)));
       timer.classList.toggle("bonus", cur.type !== "bluff" && el <= bonusTime(q));
-      if (sec !== lastSec && sec <= 5 && sec > 0) beep(440, .08, "square", .06);
+      timer.classList.toggle("hot", sec <= 5);
+      MUSICA.stage(sec <= 5 ? 2 : el > bonusTime(q) ? 1 : 0);
+      if (sec !== lastSec && sec <= 5 && sec > 0) MUSICA.fx("tique");
       lastSec = sec;
       if (left <= 0) { clearInterval(tick); closeQuestion(); }
     }, 100);
@@ -679,7 +687,7 @@
     el.replaceChildren(h("div", null, `${n}/${S.players.length} ${write ? "já inventaram" : "responderam"}`),
       h("div", { class: "players", style: "margin-top:1vh;max-width:30vw" }, S.players.map(p => {
         const a = done[p.pid];
-        return h("div", { class: "ansp" + (a ? " in" : "") }, av(p, "4.2vw"), h("small", null, (a ? "✓ " : "") + p.name + (S.cur.fifty[p.pid] ? " ✂️" : "") + (S.cur.dbl[p.pid] ? " 🎲" : "") + (a && a.copy ? " 🐒" : "")));
+        return h("div", { class: "ansp" + (a ? " in" : "") }, av(p, "4.2vw"), h("small", null, a ? "✓ " : "", p.name, S.cur.fifty[p.pid] ? ic("tesoura") : null, S.cur.dbl[p.pid] ? ic("dado") : null, a && a.copy ? ic("macaco") : null));
       })));
   }
 
@@ -699,17 +707,17 @@
         const truth = cur.by[i] === "truth", victims = S.players.filter(p => cur.eff[p.pid] && cur.eff[p.pid].v === i), author = P(cur.by[i]);
         const at = (truth ? lies : k++) * 1.6 + .6;
         return h("div", { class: `opt c${i % 6} bl ${truth ? "truth" : "lie"}`, style: `--at:${at}s` }, h("div", { class: "bltxt" }, h("div", null, o),
-          h("small", null, truth ? "✅ A VERDADE" : author ? `🤥 Mentira de ${author.name}` : "🤥 Mentira do apresentador", victims.length ? ` · ${truth ? "descoberta por" : "enganou"} ${victims.map(v => v.name).join(", ")}` : truth ? " · ninguém descobriu!" : " · não enganou ninguém")));
+          h("small", null, ic(truth ? "certo" : "mentira"), truth ? " A verdade" : author ? ` Mentira de ${author.name}` : " Mentira do apresentador", victims.length ? ` · ${truth ? "descoberta por" : "enganou"} ${victims.map(v => v.name).join(", ")}` : truth ? " · ninguém descobriu!" : " · não enganou ninguém")));
       }));
     } else {
       const counts = cur.options.map(() => 0);
       Object.values(cur.eff).forEach(a => { if (a && counts[a.v] != null) counts[a.v]++; });
-      body = h("div", { class: "opts" }, cur.options.map((o, i) => h("div", { class: `opt c${i % 6} ${i === q.answer ? "win" : "dim"}` }, h("span", { class: "let" }, LET[i]), h("span", null, o), h("span", { class: "cnt" }, counts[i] ? `👤 ${counts[i]}` : ""))));
+      body = h("div", { class: "opts" }, cur.options.map((o, i) => h("div", { class: `opt c${i % 6} ${i === q.answer ? "win" : "dim"}` }, h("span", { class: "let" }, LET[i]), h("span", null, o), h("span", { class: "cnt" }, counts[i] ? [ic("pessoa"), " " + counts[i]] : ""))));
     }
     const who = h("div", { class: "who" }, S.players.map(p => {
       const r = cur.results[p.pid] || { answered: false };
       const pts = r.pts > 0 ? `+${fmt(r.pts)}` : r.pts < 0 ? fmt(r.pts) : r.answered ? "" : "sem resposta";
-      return h("div", { class: "chip " + (r.ok ? "ok" : "ko") }, av(p, "2.6vw"), ` ${r.ok ? "✓" : "✗"} ${p.name} `, h("small", null, pts, r.dbl ? " 🎲" : "", r.fooled ? ` 🤥 enganou ${r.fooled}` : "", r.copy ? ` 🐒 copiou ${r.copy}` : (r.ms != null ? ` · ${(r.ms / 1000).toFixed(1).replace(".", ",")}s` : "")));
+      return h("div", { class: "chip " + (r.ok ? "ok" : "ko") }, av(p, "2.6vw"), ` ${r.ok ? "✓" : "✗"} ${p.name} `, h("small", null, pts, r.dbl ? ic("dado") : "", r.fooled ? [" ", ic("mentira"), ` enganou ${r.fooled}`] : "", r.copy ? [" ", ic("macaco"), ` copiou ${r.copy}`] : (r.ms != null ? ` · ${(r.ms / 1000).toFixed(1).replace(".", ",")}s` : "")));
     }));
     app.replaceChildren(h("div", { class: "screen" },
       qHeader(q),
@@ -723,18 +731,20 @@
   }
   // o mais votado tem 10 segundos para se defender em voz alta
   function defence(name) {
-    const num = h("b", null, "10"), box = h("div", { class: "defence" }, `🎤 ${name}, tens `, num, " segundos para te defenderes!");
+    const num = h("b", null, "10"), box = h("div", { class: "defence" }, ic("micro"), ` ${name}, tens `, num, " segundos para te defenderes!");
     const t0 = Date.now();
     tick = setInterval(() => {
       const l = Math.max(0, 10 - Math.floor((Date.now() - t0) / 1000));
       num.textContent = l;
-      if (!l) { clearInterval(tick); beep(220, .4, "sawtooth", .1); box.replaceChildren("⏰ Acabou o tempo. Culpado!"); }
+      MUSICA.stage(l <= 4 ? 2 : 1);
+      if (!l) { clearInterval(tick); MUSICA.fx("fim"); MUSICA.play("resposta", { delay: 1 }); document.body.dataset.luz = "calma"; box.replaceChildren(ic("relogio"), " Acabou o tempo. Culpado!"); }
     }, 200);
     return box;
   }
 
   // ---------- ranking ----------
-  const SHAME = ["Lanterna vermelha 🚨", "Hoje lava a loiça 🧽", "Até o cão fazia melhor 🐶", "Alguém que lhe explique as regras 🐌", "Prémio de participação 🥔", "Come as rabanadas de ontem 🍞", "Já pediu ajuda ao Pai Natal 🎅", "Está só a aquecer… há uma hora 🥶"];
+  const SHAME = ["Este ano só recebe carvão", "Hoje lava a loiça", "Até o cão fazia melhor", "Alguém que lhe explique as regras", "Prémio: um par de meias", "Come as rabanadas de ontem", "Nem o Pai Natal o salva", "Está só a aquecer… há uma hora"];
+  let shamedPid = null;
   function podiumEl(final) {
     const o = S.players.slice().sort((a, b) => b.score - a.score);
     const gains = !final && S.last ? S.last.gains : {}, before = !final && S.last ? S.last.ranks : {};
@@ -745,17 +755,19 @@
     // o último só é humilhado se estiver mesmo sozinho em último
     const last = o.length > 1 ? o[o.length - 1] : null;
     const shamed = last && o.length > 2 && last.score < o[o.length - 2].score ? last : null;
+    if (shamed && shamed.pid !== shamedPid && !final) MUSICA.fx("vergonha", .7); // só quando muda o último, para não cansar
+    shamedPid = shamed && shamed.pid;
     const stand = o.filter(p => p !== shamed);
     const top = stand.slice(0, 3), rest = stand.slice(3);
-    const hgt = ["30vh", "19vh", "11vh"], size = ["13vw", "9.5vw", "7.5vw"];
+    const hgt = final ? ["25vh", "16vh", "11vh"] : ["29vh", "19vh", "11.5vh"], size = ["13vw", "9.5vw", "7.5vw"];
     return h("div", { class: "rankwrap" },
       h("div", { class: "podium" }, [1, 0, 2].filter(i => top[i]).map(i => h("div", { class: `pod p${i + 1}` },
-        i === 0 ? h("div", { class: "crown" }, "👑") : null, av(top[i], size[i]), h("div", { class: "nm" }, top[i].name), extra(top[i]),
+        i === 0 ? h("div", { class: "crown" }, ic("coroa")) : null, av(top[i], size[i], i === 0 ? null : "hat"), h("div", { class: "nm" }, top[i].name), extra(top[i]),
         h("div", { class: "blk", style: `height:${hgt[i]}` }, h("div", null, rankOf(top[i]) + "º"), h("small", null, fmt(top[i].score) + " pts"))))),
       rest.length || shamed ? h("div", { class: "losers" },
         rest.map(p => h("div", { class: "mid" }, av(p, "6vw"), h("div", null, `${rankOf(p)}º ${p.name}`), h("small", null, fmt(p.score) + " pts"), extra(p))),
-        shamed ? h("div", { class: "shame" }, h("div", { class: "clown" }, "🤡"), av(shamed, "6vw"), h("div", null, `${rankOf(shamed)}º ${shamed.name}`), h("small", null, fmt(shamed.score) + " pts"), extra(shamed),
-          h("div", { class: "sign" }, final ? "Vai lavar a loiça toda! 🧽" : SHAME[S.step % SHAME.length])) : null) : null);
+        shamed ? h("div", { class: "shame" }, h("div", { class: "coal" }, ic("carvao")), av(shamed, "7vw", "rena"), h("div", null, `${rankOf(shamed)}º ${shamed.name}`), h("small", null, fmt(shamed.score) + " pts"), extra(shamed),
+          h("div", { class: "sign" }, final ? "Vai lavar a loiça toda!" : SHAME[S.step % SHAME.length])) : null) : null);
   }
 
   function renderRank(st) {
@@ -770,9 +782,9 @@
   function renderMime() {
     const m = S.mime, a = P(m.mimer), b = P(m.guesser), key = m.key;
     const who = h("div", { class: "duo" },
-      h("div", null, av(a, "15vw"), h("h2", null, a.name), h("div", { class: "sub" }, "faz a mímica 🤐")),
-      h("div", { class: "vs" }, "🎭"),
-      h("div", null, av(b, "15vw"), h("h2", null, b.name), h("div", { class: "sub" }, "adivinha 🤔")));
+      h("div", null, av(a, "15vw", "hat"), h("h2", null, a.name), h("div", { class: "sub" }, "faz a mímica, calado")),
+      h("div", { class: "vs" }, ic("mascara")),
+      h("div", null, av(b, "15vw", "hat"), h("h2", null, b.name), h("div", { class: "sub" }, "adivinha")));
     let foot;
     if (m.phase === "intro") foot = [h("div", { class: "round-desc" }, `${a.name}, a palavra está no teu telemóvel. Sem falar e sem mostrar!`), h("div", { class: "sub" }, `${m.time} segundos · ${m.pts} pontos para cada um. Seguinte = começar`)];
     else if (m.phase === "run") {
@@ -782,14 +794,14 @@
       tick = setInterval(() => {
         const left = Math.max(0, m.time - (Date.now() - m.startedAt) / 1000), sec = Math.ceil(left);
         num.textContent = sec;
-        if (sec !== last && sec <= 5 && sec > 0) beep(440, .08, "square", .06);
+        if (sec !== last && sec <= 5 && sec > 0) MUSICA.fx("tique");
         last = sec;
-        if (left <= 0) { clearInterval(tick); beep(220, .5, "sawtooth", .1); if (S.mime && S.mime.key === key && S.mime.phase === "run") mimePhase("judge"); }
+        if (left <= 0) { clearInterval(tick); MUSICA.fx("fim"); if (S.mime && S.mime.key === key && S.mime.phase === "run") mimePhase("judge"); }
       }, 100);
-    } else if (m.phase === "judge") foot = [h("h2", null, "⏰ Tempo! Adivinhou?"), judge()];
-    else foot = [h("h1", null, m.ok ? `🎉 +${m.pts} para cada um!` : "😬 Nada feito!"), h("h2", null, `A palavra era: ${m.word}`)];
+    } else if (m.phase === "judge") foot = [h("h2", null, "Tempo! Adivinhou?"), judge()];
+    else foot = [h("h1", null, m.ok ? `+${m.pts} para cada um!` : "Nada feito!"), h("h2", null, `A palavra era: ${m.word}`)];
     function judge() {
-      return h("div", null, h("button", { class: "btn", onclick: e => { e.currentTarget.blur(); finishMime(true); } }, "✅ Adivinhou"), h("button", { class: "btn alt", onclick: e => { e.currentTarget.blur(); finishMime(false); } }, "❌ Falhou"));
+      return h("div", null, h("button", { class: "btn", onclick: e => { e.currentTarget.blur(); finishMime(true); } }, ic("certo"), " Adivinhou"), h("button", { class: "btn alt", onclick: e => { e.currentTarget.blur(); finishMime(false); } }, ic("errado"), " Falhou"));
     }
     app.replaceChildren(h("div", { class: "screen" }, h("div", { class: "round-num" }, "Mímica"), who, ...foot));
   }
@@ -797,8 +809,8 @@
   function renderFinal() {
     const best = Math.max(...S.players.map(p => p.score)), win = S.players.filter(p => p.score === best);
     nextBtn.classList.add("hidden");
-    app.replaceChildren(h("div", { class: "screen rank" },
-      h("h1", { class: "ranktitle" }, "🏆 " + win.map(p => p.name).join(" & ") + " 🏆"),
+    app.replaceChildren(h("div", { class: "screen rank fin" },
+      h("div", { class: "beams" }), h("h1", { class: "ranktitle" }, ic("taca"), " " + win.map(p => p.name).join(" & ") + " ", ic("taca")),
       podiumEl(true),
       h("button", { class: "btn alt newgame", onclick: () => { if (confirm("Apagar este jogo e voltar ao início?")) { localStorage.removeItem(LS_KEY); localStorage.removeItem(IMG_KEY); location.reload(); } } }, "Novo jogo")));
   }
@@ -809,5 +821,5 @@
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") keepAwake(); });
 
   // arranque
-  renderSetup();
+  render();
 })();

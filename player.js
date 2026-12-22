@@ -25,17 +25,16 @@
   const LET = "ABCDEF";
   const buzz = ms => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} };
 
-  (function snow() {
-    const s = document.getElementById("snow");
-    for (let i = 0; i < 20; i++) s.append(h("div", { class: "flake", style: `left:${Math.random() * 100}vw;font-size:${8 + Math.random() * 14}px;animation-duration:${8 + Math.random() * 12}s;animation-delay:${-Math.random() * 20}s` }, "❄"));
-  })();
+  const { ic } = ART;
+  ART.dress(14);
 
   function show(...kids) {
     clearInterval(timerInt);
-    app.replaceChildren(h("div", { class: "pbar" }, h("span", { class: "me" }, me.photo ? h("img", { class: "av", src: me.photo, alt: "" }) : "🎅", " " + (me.name || ""))), h("div", { class: "m" }, ...kids));
+    document.body.dataset.mood = kids.some(k => k && k.classList && k.classList.contains("mq")) ? "verde" : "vermelho";
+    app.replaceChildren(h("div", { class: "pbar" }, h("span", { class: "me" }, me.photo ? h("img", { class: "av", src: me.photo, alt: "" }) : ic("pai"), " " + (me.name || ""))), h("div", { class: "m" }, ...kids));
   }
 
-  if (!room) { show(h("h1", null, "🎄"), h("div", { class: "txt" }, "Lê o QR code que está na TV para entrar no jogo.")); return; }
+  if (!room) { show(ic("arvore", "res"), h("div", { class: "txt" }, "Lê o QR code que está na TV para entrar no jogo.")); return; }
 
   // recorta a selfie ao centro e reduz para ~240px, para viajar depressa até à TV
   async function shrink(file) {
@@ -52,7 +51,7 @@
     let noPhoto = false;
     const cam = h("input", { type: "file", accept: "image/*", capture: "user", class: "hidden" });
     const pic = h("button", { class: "selfie", onclick: () => cam.click() });
-    const drawPic = () => pic.replaceChildren(me.photo ? h("img", { src: me.photo, alt: "A tua foto" }) : h("span", null, "📸", h("small", null, "Tirar selfie")));
+    const drawPic = () => pic.replaceChildren(me.photo ? h("img", { src: me.photo, alt: "A tua foto" }) : h("span", null, ic("camera"), h("small", null, "Tirar selfie")));
     const msg = h("div", { class: "small" });
     const skip = h("button", { class: "link hidden", onclick: () => { noPhoto = true; go(); } }, "Entrar sem foto");
     cam.onchange = async () => {
@@ -63,16 +62,16 @@
     const inp = h("input", { maxlength: "16", placeholder: "A tua alcunha", value: me.name || "" });
     const go = () => {
       const n = inp.value.trim();
-      if (!me.photo && !noPhoto) { msg.textContent = "Falta a selfie! 📸"; skip.classList.remove("hidden"); return; }
+      if (!me.photo && !noPhoto) { msg.textContent = "Falta a selfie!"; skip.classList.remove("hidden"); return; }
       if (!n) { msg.textContent = "Falta a alcunha!"; return inp.focus(); }
       me.name = n; me.room = room; saveMe(); connect();
     };
     inp.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
     drawPic();
-    show(h("h1", null, "🎄 Quiz de Natal"), pic, cam, inp, msg, h("button", { class: "btn", onclick: go }, "Entrar"), skip);
+    show(h("h1", null, "Quiz de Natal"), pic, cam, inp, msg, h("button", { class: "btn", onclick: go }, "Entrar"), skip);
   }
 
-  function connecting(txt) { show(h("div", { class: "big" }, "⏳"), h("div", { class: "txt" }, txt || "A ligar à TV…")); }
+  function connecting(txt) { show(ic("ampulheta", "res"), h("div", { class: "txt" }, txt || "A ligar à TV…")); }
 
   // ---------- ligação à TV ----------
   // Só existe uma ligação e uma tentativa de cada vez. Se cair (telemóvel bloqueado, troca de rede),
@@ -158,30 +157,30 @@
       case "welcome": me.name = d.name; saveMe(); break; // o ecrã certo vem logo a seguir
       case "roster": roster = Array.isArray(d.players) ? d.players : []; break;
       case "mime": mime(d); break;
-      case "lobby": show(h("div", { class: "big" }, "✅ Entraste!"), h("div", { class: "txt" }, "À espera que o jogo comece…")); break;
+      case "lobby": show(ART.santa("fixe"), h("div", { class: "big" }, "Entraste!"), h("div", { class: "txt" }, "À espera que o jogo comece…")); break;
       case "wait":
         if (d.alarm) buzz([200, 100, 200, 100, 500]);
-        show(h("div", { class: "res" }, d.end ? "🏆" : d.alarm ? "🚨" : "📺"), h("div", { class: "big" }, "Olha para a TV!"), d.end ? h("div", { class: "txt" }, "Feliz Natal! 🎄") : null);
+        show(ic(d.end ? "taca" : d.alarm ? "sino" : "tv", "res" + (d.alarm ? " ring" : "")), h("div", { class: "big" }, "Olha para a TV!"), d.end ? h("div", { class: "txt" }, "Feliz Natal!") : null);
         break;
       case "question": if (openQ !== d.qid) { buzz(80); picked = []; } openQ = d.qid; question(d); break;
       case "nolie": if (openQ === d.qid) { const e = document.getElementById("liemsg"); if (e) e.textContent = d.why; buzz([60, 60, 60]); } break;
-      case "got": if (d.lie) { show(h("div", { class: "big" }, "🤥 Mentira guardada"), h("div", { class: "word" }, d.lie), h("div", { class: "small" }, "Agora faz cara de inocente…")); break; }
-        show(h("div", { class: "big" }, d.copy ? "🐒 Copiaste " + d.copy : "🤞 Resposta enviada"), h("div", { class: "small" }, "À espera dos outros…")); break;
+      case "got": if (d.lie) { show(ic("mentira", "res"), h("div", { class: "big" }, "Mentira guardada"), h("div", { class: "word" }, d.lie), h("div", { class: "small" }, "Agora faz cara de inocente…")); break; }
+        show(ic(d.copy ? "macaco" : "certo", "res"), h("div", { class: "big" }, d.copy ? "Copiaste " + d.copy : "Resposta enviada"), h("div", { class: "small" }, "À espera dos outros…")); break;
     }
   }
 
   // ---------- ajudas ----------
   function helps(d) {
     const u = d.used || {}, ask = (kind, target) => { send({ t: "help", qid: d.qid, kind, target }); buzz(40); };
-    const b = (kind, icon, label, ok, fn) => h("button", { class: "help", disabled: u[kind] || !ok ? "" : null, onclick: fn }, icon, h("small", null, u[kind] ? "Já usaste" : label));
+    const b = (kind, icon, label, ok, fn) => h("button", { class: "help", disabled: u[kind] || !ok ? "" : null, onclick: fn }, ic(icon), h("small", null, u[kind] ? "Já usaste" : label));
     const box = h("div", { class: "helps" });
     const main = () => box.replaceChildren(...[
-      b("fifty", "✂️", "50/50", d.kind === "mc", () => ask("fifty")),
-      b("copy", "🐒", "Copiar", roster.length > 0, pick),
-      d.dblOn ? b("double", "🎲", "Dobro ou lixo-me", d.kind !== "vote", () => ask("double")) : null].filter(Boolean));
+      b("fifty", "tesoura", "50/50", d.kind === "mc", () => ask("fifty")),
+      b("copy", "macaco", "Copiar", roster.length > 0, pick),
+      d.dblOn ? b("double", "dado", "Dobro ou lixo-me", d.kind !== "vote", () => ask("double")) : null].filter(Boolean));
     const pick = () => box.replaceChildren(h("div", { class: "small full" }, "Ficas com a resposta de quem?"),
-      ...roster.map(p => h("button", { class: "help", onclick: () => ask("copy", p.id) }, p.photo ? h("img", { class: "av", src: p.photo, alt: "" }) : "🎅", h("small", null, p.name))),
-      h("button", { class: "help", onclick: main }, "↩️", h("small", null, "Voltar")));
+      ...roster.map(p => h("button", { class: "help", onclick: () => ask("copy", p.id) }, p.photo ? h("img", { class: "av", src: p.photo, alt: "" }) : ic("pai"), h("small", null, p.name))),
+      h("button", { class: "help", onclick: main }, ic("voltar"), h("small", null, "Voltar")));
     main();
     return box;
   }
@@ -190,9 +189,9 @@
   function mime(d) {
     if (d.role === "mimer" && d.phase !== "done") {
       if (d.phase === "intro") buzz(60);
-      return show(h("div", { class: "txt" }, `🤫 Só tu vês isto. Faz a mímica para ${d.guesser}:`), h("div", { class: "word" }, d.word), h("div", { class: "small" }, "Sem falar e sem mostrar o telemóvel!"));
+      return show(h("div", { class: "txt" }, `Só tu vês isto. Faz a mímica para ${d.guesser}:`), h("div", { class: "word" }, d.word), h("div", { class: "small" }, "Sem falar e sem mostrar o telemóvel!"));
     }
-    show(h("div", { class: "res" }, "📺"), h("div", { class: "big" }, "Olha para a TV!"));
+    show(ic("tv", "res"), h("div", { class: "big" }, "Olha para a TV!"));
   }
 
   function timerBar(leftMs) {
@@ -205,7 +204,7 @@
   }
 
   function question(d) {
-    const head = [d.dbl ? h("div", { class: "small", style: "color:var(--gold);font-weight:700" }, "🎲 Dobro ou lixo-me ativado!") : null, d.mult > 1 ? h("div", { class: "small", style: "color:var(--gold);font-weight:700" }, `Pontos ×${d.mult}`) : null, h("div", { class: "mq" }, d.q)];
+    const head = [d.dbl ? h("div", { class: "small", style: "color:var(--gold);font-weight:700" }, ic("dado"), " Dobro ou lixo-me ativado!") : null, d.mult > 1 ? h("div", { class: "small", style: "color:var(--gold);font-weight:700" }, `Pontos ×${d.mult}`) : null, h("div", { class: "mq" }, d.q)];
     if (d.kind === "order") return orderQ(d, head);
     if (d.kind === "bluff") return bluffQ(d, head);
     show(...head, h("div", { class: "mopts" }, d.options.map((o, i) => h("button", { class: `mopt c${i % 6}`, disabled: (d.hide || []).includes(i) ? "" : null, onclick: () => { send({ t: "answer", qid: d.qid, value: i }); buzz(30); } }, h("span", { class: "let" }, LET[i]), h("span", null, o)))));
@@ -220,7 +219,7 @@
       inp.value = draft.text;
       inp.addEventListener("input", () => { draft.text = inp.value; });
       const go = () => { const t = inp.value.trim(); if (t) send({ t: "bluff", qid: d.qid, text: t }); };
-      show(...head, h("div", { class: "txt" }, "🤥 Inventa uma resposta falsa que pareça verdadeira:"), inp, h("div", { class: "small", id: "liemsg" }, "Se souberes a verdade, não a escrevas!"), h("button", { class: "btn", onclick: go }, "Enganar a família"));
+      show(...head, h("div", { class: "txt" }, "Inventa uma resposta falsa que pareça verdadeira:"), inp, h("div", { class: "small", id: "liemsg" }, "Se souberes a verdade, não a escrevas!"), h("button", { class: "btn", onclick: go }, "Enganar a família"));
       app.querySelector(".m").append(timerBar(d.leftMs));
       return;
     }
@@ -236,7 +235,7 @@
     function draw() {
       list.replaceChildren(...d.options.map((o, i) => {
         const pos = picked.indexOf(i);
-        return h("button", { class: `mopt c${i % 6} ${pos >= 0 ? "picked" : ""}`, onclick: () => { if (pos < 0) { picked.push(i); buzz(20); draw(); } } }, h("span", { class: "let" }, pos >= 0 ? pos + 1 + "º" : "•"), h("span", null, o));
+        return h("button", { class: `mopt c${i % 6} ${pos >= 0 ? "picked" : ""}`, onclick: () => { if (pos < 0) { picked.push(i); buzz(20); draw(); } } }, h("span", { class: "let" }, pos >= 0 ? pos + 1 : "?"), h("span", null, o));
       }));
       ok.classList.toggle("hidden", picked.length !== d.options.length);
       reset.classList.toggle("hidden", !picked.length);
